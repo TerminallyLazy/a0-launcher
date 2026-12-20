@@ -104,6 +104,12 @@ body {
   min-width: 0;
 }
 
+/* Keep the action handlers mounted and use the native toolbar only after
+ * this document and the host agree that the controls are ready. */
+.dm-native-instance-tools .dm-tab-content[data-tab="sessions"] .sv-card-head-row {
+  display: none;
+}
+
 @media (max-width: 730px) {
   .dm-native-dashboard .dm-tab-content[data-tab="sessions"] .sv-card-head-row {
     flex-direction: column;

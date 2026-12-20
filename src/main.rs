@@ -709,10 +709,15 @@ impl State {
             }
             // Keep the HTML header and navigation available until the matching
             // native controls have a complete snapshot for this main document.
-            if self.dashboard.is_none()
+            if (self.dashboard.is_none()
+                || (snapshot.tools_ready()
+                    && !self
+                        .dashboard
+                        .as_ref()
+                        .is_some_and(dashboard::Snapshot::tools_ready)))
                 && let Some(web) = doc.surface.web.as_ref()
             {
-                dashboard::acknowledge(web);
+                dashboard::acknowledge(web, snapshot.tools_ready());
             }
             self.dashboard = Some(snapshot);
             return true;
@@ -1106,6 +1111,12 @@ fn main() {
         ..AppSpec::new(TITLE, (1280.0, 800.0), State::default, view::view)
     };
     let app = App::new(spec).chrome(WINDOW_CHROME);
+    // Only the dashboard material may show through. Trusted forms and
+    // Instance pages keep their own opaque, isolated native surfaces.
+    #[cfg(target_os = "macos")]
+    let app = app
+        .window_options(rune::WindowOptions::default().transparent(true))
+        .color_scheme(rune::ColorScheme::Dark);
     let handle = app.handle();
     let ready = handle.clone();
     app.init(move || State {

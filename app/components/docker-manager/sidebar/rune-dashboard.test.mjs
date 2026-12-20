@@ -60,3 +60,20 @@ test('Rune uses named actions and rechecks the current surface and update stage 
   send('install');
   assert.deepEqual(calls, ['settings', 'apiDashboard', 'refresh', 'check', 'download', 'install']);
 });
+
+test('Instance tools only open enabled dialogs from an unblocked Instances page', () => {
+  const requests = [];
+  const send = (action, changes = {}) => runDashboardAction(action, {
+    section: 'sessions', tools: { create: true, connect: true, runtime: null }, ...changes
+  }, {}, () => {}, value => requests.push(value));
+  send('runtime');
+  send('create', { section: 'versions' });
+  send('connect', { active: true });
+  send('create', { tools: { create: false } });
+  send('connect', { blocked: true });
+  send('connect', { update: 'installing' });
+  send('create');
+  send('connect');
+  send('runtime', { tools: { runtime: true } });
+  assert.deepEqual(requests, ['create', 'connect', 'runtime']);
+});

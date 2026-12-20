@@ -1,4 +1,4 @@
-//! Native Launcher navigation and health. This view only mirrors the main
+//! Native Launcher navigation, health and Instance actions. This view only mirrors the main
 //! document's aggregate presentation state. It cannot select a server, run
 //! Docker, perform an update or grant access by itself.
 
@@ -31,7 +31,17 @@ enum UpdateState {
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+struct InstanceTools {
+    create: bool,
+    connect: bool,
+    runtime: Option<bool>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(default)]
+    tools: Option<InstanceTools>,
     section: Section,
     active: bool,
     blocked: bool,
@@ -49,8 +59,17 @@ pub struct Snapshot {
     install: String,
 }
 
-pub fn acknowledge(web: &WebView) {
+impl Snapshot {
+    pub fn tools_ready(&self) -> bool {
+        self.tools.is_some()
+    }
+}
+
+pub fn acknowledge(web: &WebView, tools: bool) {
     let _ = web.evaluate_script("window.dispatchEvent(new Event('dm:dashboard-ready'))");
+    if tools {
+        let _ = web.evaluate_script("window.dispatchEvent(new Event('dm:instance-tools-ready'))");
+    }
 }
 
 // The native slot fills the full window for every Instance, including when a
@@ -347,7 +366,116 @@ fn update(s: &Snapshot) -> Option<El> {
     )
 }
 
-pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32) -> El {
+const TOOLS_HEIGHT: f32 = 64.;
+static PLUS: Icon = glyph(
+    "a0-add-instance",
+    r#"<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+);
+static LINK: Icon = glyph(
+    "a0-connect-instance",
+    r#"<path d="M8 16 16 8M10 6l2-2a5.65 5.65 0 0 1 8 8l-2 2M14 18l-2 2a5.65 5.65 0 0 1-8-8l2-2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
+);
+fn action_button(
+    action: &'static str,
+    label: &'static str,
+    image: &'static Icon,
+    primary: bool,
+    enabled: bool,
+) -> El {
+    let mut item = row()
+        .key(format!("dashboard-{action}"))
+        .role("button")
+        .label(label)
+        .h(35.)
+        .px(12.)
+        .radius(7.)
+        .gap(6.)
+        .center_y()
+        .fill(Color::srgb(if primary { 0x2d60c8 } else { 0x2a2a2a }))
+        .focus_ring(2., 1., Color::srgb(SOFT_BLUE))
+        .child(icon(image, 16.).color(Color::srgb(WHITE)).a11y_hidden())
+        .child(
+            text(label)
+                .font(TextStyle::new(13., 500.))
+                .color(Color::srgb(WHITE))
+                .a11y_hidden(),
+        );
+    if enabled {
+        item = item
+            .focusable(true)
+            .hover(Color::srgb(if primary { 0x356edb } else { 0x343434 }))
+            .press(Color::srgb(if primary { 0x2651a9 } else { 0x222222 }))
+            .on_press(move |state: &mut State, tx: &mut Tx| send_action(state, action, tx));
+    } else {
+        item = item.disabled(true).opacity(0.48);
+    }
+    item
+}
+
+/// Show the native action row only when this content version exposes its
+/// existing dialog handlers. No address, resource id or Docker option crosses
+/// the presentation channel. The webview owns the forms and confirmation.
+pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
+    let tools = s.tools.as_ref()?;
+    if s.section != Section::Sessions || s.active {
+        return None;
+    }
+    let compact = width < 762.;
+    let mut bar = row()
+        .key("instance-tools")
+        .absolute(x, 0.)
+        .size(width, TOOLS_HEIGHT)
+        .center_y()
+        .px(if compact { 16. } else { 24. })
+        .gap(8.)
+        .role("toolbar")
+        .label("Instances")
+        .child(
+            text("Instances")
+                .font(TextStyle::new(20., 600.))
+                .color(Color::srgb(WHITE))
+                .role("heading"),
+        )
+        .child(spacer());
+    if let Some(enabled) = tools.runtime {
+        bar = bar.child(action_button(
+            "runtime",
+            "Runtime Setup",
+            &SETTINGS,
+            false,
+            enabled,
+        ));
+    }
+    bar = bar
+        .child(action_button(
+            "create",
+            if compact {
+                "Create local"
+            } else {
+                "Create local Instance"
+            },
+            &PLUS,
+            true,
+            tools.create,
+        ))
+        .child(action_button(
+            "connect",
+            if compact {
+                "Add remote"
+            } else {
+                "Add remote Instance"
+            },
+            &LINK,
+            false,
+            tools.connect,
+        ));
+    if s.blocked || s.update == UpdateState::Installing {
+        bar = bar.inert().opacity(0.45);
+    }
+    Some((bar, TOOLS_HEIGHT))
+}
+
+pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32, glass: bool) -> El {
     let mut brand = row()
         .key("dashboard-brand")
         .h(42.)
@@ -409,16 +537,22 @@ pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32) -> El {
     if s.blocked || s.update == UpdateState::Installing {
         content = content.inert().opacity(0.45);
     }
-    row()
+    // AppKit replaces the parent's fill when glass is available. Put the
+    // dark tint on a child so text remains legible over bright backgrounds.
+    // Keep the fallback and hit targets identical on opaque surfaces.
+    let mut panel = row()
         .key("dashboard")
         .size(width, height)
-        .fill(Color::srgb(0x191919))
-        .child(content)
-        .child(
-            el().absolute(width - 1., 0.)
-                .size(1., height)
-                .fill(Color::srgb(LINE)),
-        )
+        .fill(Color::srgb(0x191919));
+    if glass {
+        panel = panel.system_material(rune::SystemMaterial::Glass);
+        content = content.fill(Color::srgb(0x15171d).alpha(0.68));
+    }
+    panel.child(content).child(
+        el().absolute(width - 1., 0.)
+            .size(1., height)
+            .fill(Color::srgb(LINE)),
+    )
 }
 
 #[cfg(test)]

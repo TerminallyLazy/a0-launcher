@@ -165,6 +165,7 @@
   if (!detachedId) {
     // One-way presentation state for Rune. Never allocate a pending worker
     // request for a dashboard paint or expose the raw transport to the page.
+    metadata.nativeInstanceTools = true;
     metadata.presentDashboard = payload => {
       const frame = stringify({ token, id: ++sequence, action: 'dashboard.present', payload });
       if (frame.length <= 1024) send(frame);

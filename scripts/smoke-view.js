@@ -51,6 +51,20 @@
       check(section() === tab, 'Rune navigation failed for ' + tab);
     }
     await until(() => !window.__dmLastState.loading, 'inventory did not settle');
+    await until(() => document.body.classList.contains('dm-native-instance-tools') &&
+      getComputedStyle(document.querySelector('.dm-instances-actions').parentElement).display === 'none',
+      'Rune Instance toolbar did not take over the dashboard actions');
+    const dashboardHeight = innerHeight;
+    command('versions');
+    await until(() => innerHeight > dashboardHeight, 'Versions did not reclaim the Instance toolbar height');
+    command('connect');
+    check(!document.getElementById('remoteInstanceDialog'), 'stale toolbar action escaped the Instances page');
+    command('sessions');
+    await until(() => innerHeight === dashboardHeight, 'Instance toolbar did not return');
+    command('connect');
+    await until(() => document.getElementById('remoteInstanceDialog'), 'native Add remote action failed');
+    document.querySelector('#remoteInstanceDialog .dm-dialog-footer [data-dialog-close]').click();
+    await until(() => !document.getElementById('remoteInstanceDialog'), 'remote dialog remained open');
     const dashboardWidth = innerWidth;
     const grid = document.querySelector('.dm-tab-content.active');
     check(grid.scrollWidth <= grid.clientWidth + 1, 'Instance cards exceed the dashboard width');
@@ -83,7 +97,7 @@
     const opened = await api.openInstanceUi(target);
     check(opened?.opened, 'open failed ' + (opened?.message || ''));
     const tabId = opened.tabId;
-    await until(() => innerWidth > dashboardWidth &&
+    await until(() => innerWidth > dashboardWidth && innerHeight > dashboardHeight &&
       document.querySelector('#dmInstanceTabViewport')?.getBoundingClientRect().height > 100,
       'Instance did not reclaim the native sidebar or its tab viewport');
     await visible(tabId);

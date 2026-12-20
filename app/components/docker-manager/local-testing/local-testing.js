@@ -1387,6 +1387,7 @@ function bindActions() {
   if (addBtn && !addBtn.dataset.bound) {
     addBtn.dataset.bound = "1";
     addBtn.addEventListener("click", openAddRemoteInstanceDialog);
+    window.dispatchEvent(new Event("dm:instance-tools-bound"));
   }
 }
 

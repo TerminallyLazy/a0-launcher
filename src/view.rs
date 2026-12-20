@@ -141,6 +141,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(Color::srgb(0x131313));
     let rail_width = dashboard::width(s, &key, w);
+    let mut header = 0.;
     if rail_width > 0.
         && let Some(snapshot) = &s.dashboard
     {
@@ -149,13 +150,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.splash.logo.as_ref(),
             rail_width,
             h,
+            cfg!(target_os = "macos")
+                && !cx.system_reduced_transparency()
+                && !cx.system_increased_contrast(),
         ));
+        if let Some((bar, height)) =
+            dashboard::toolbar(snapshot, rail_width, (w - rail_width).max(1.))
+        {
+            root = root.child(bar);
+            header = height;
+        }
     }
     root = root.child(
         doc.surface.element(
             el().key("launcher")
-                .absolute(rail_width, 0.)
-                .size((w - rail_width).max(1.), h),
+                .absolute(rail_width, header)
+                .size((w - rail_width).max(1.), (h - header).max(1.)),
         ),
     );
     for (id, tab) in &s.instances {

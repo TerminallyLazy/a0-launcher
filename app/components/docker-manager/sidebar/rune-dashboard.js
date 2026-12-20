@@ -29,8 +29,34 @@ export function dashboardSnapshot(state, section, blocked) {
   };
 }
 
-export function runDashboardAction(action, snapshot, actions, navigate) {
+const toolIds = Object.freeze({
+  runtime: "runtimeSetupBtn",
+  create: "createLocalInstanceBtn",
+  connect: "addRemoteInstanceBtn"
+});
+
+function instanceTools() {
+  if (!window.launcherAPI?.nativeInstanceTools) return null;
+  const tools = {};
+  for (const [action, id] of Object.entries(toolIds)) {
+    const button = document.getElementById(id);
+    if (!button?.dataset.bound) return null;
+    tools[action] = action === "runtime" && button.hidden ? null : !button.disabled && !button.hidden;
+  }
+  return tools;
+}
+
+function openInstanceDialog(action) {
+  const button = document.getElementById(toolIds[action]);
+  // Recheck the canonical form trigger even after accepting the action.
+  if (button?.dataset.bound && !button.disabled && !button.hidden) button.click();
+}
+
+export function runDashboardAction(action, snapshot, actions, navigate, openDialog = openInstanceDialog) {
   if (!snapshot || snapshot.active || snapshot.blocked || snapshot.update === "installing") return;
+  if (typeof action !== "string") return;
+  if (Object.hasOwn(toolIds, action) && snapshot.section === "sessions" &&
+      snapshot.tools?.[action] === true) return openDialog(action);
   if (sections.has(action)) return navigate(action);
   if (resources.has(action)) return actions.openResourceLink(action);
   if (action === "refresh" && !snapshot.loading) return actions.refresh();
@@ -52,7 +78,10 @@ function bindDashboard(present) {
     if (!section || !state || !window.dockerManagerActions) return null;
     const blocked = !!(page.inert || page.getAttribute("aria-hidden") === "true" ||
       document.querySelector(".dm-dialog-backdrop, dialog[open], [aria-modal='true']"));
-    return dashboardSnapshot(state, section, blocked);
+    const snapshot = dashboardSnapshot(state, section, blocked);
+    const tools = instanceTools();
+    if (tools) snapshot.tools = tools;
+    return snapshot;
   }
   function publish() {
     const value = current();
@@ -65,6 +94,9 @@ function bindDashboard(present) {
   window.addEventListener("dm:dashboard-ready", () => {
     document.body.classList.add("dm-native-dashboard");
   }, { once: true });
+  window.addEventListener("dm:instance-tools-ready", () => {
+    document.body.classList.add("dm-native-instance-tools");
+  }, { once: true });
   window.addEventListener("dm:dashboard-action", event => {
     runDashboardAction(event.detail, current(), window.dockerManagerActions, tab => {
       window.dispatchEvent(new CustomEvent("dm:navigate", {
@@ -72,14 +104,25 @@ function bindDashboard(present) {
       }));
     });
   });
-  window.addEventListener("dm:state", publish);
+  // Local controls may mount after navigation or update later in the same
+  // state event. Observe only the three buttons, never the Instance cards.
+  const controls = new MutationObserver(publish);
+  function bindTools() {
+    const group = document.querySelector(".dm-instances-actions");
+    if (group) controls.observe(group, {
+      attributes: true, subtree: true, attributeFilter: ["disabled", "hidden", "data-bound"]
+    });
+    publish();
+  }
+  window.addEventListener("dm:state", () => queueMicrotask(bindTools));
+  window.addEventListener("dm:instance-tools-bound", bindTools);
   window.addEventListener("dm:nav", publish);
   // Dialogs are siblings of the dashboard. Avoid observing the whole inventory
   // subtree or forwarding text, file names, identities or endpoints.
   const dialogs = new MutationObserver(publish);
   dialogs.observe(document.body, { childList: true });
   dialogs.observe(page, { attributes: true, attributeFilter: ["inert", "aria-hidden"] });
-  publish();
+  bindTools();
 }
 
 if (typeof window !== "undefined" && typeof window.launcherAPI?.presentDashboard === "function") {

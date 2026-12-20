@@ -22,6 +22,7 @@ This scope owns:
 - `first-instance-setup/`: retired first image-pull defaults panel retained for compatibility while normal creation owns first Instance launch choices.
 - `setup-showcase/`: Agent Zero capability slideshow helper shown during the long Agent Zero image pull phase.
 - `onboarding/`: retired runtime setup banner files kept only for compatibility until they are removed.
+- The main Instances toolbar has a separate readiness acknowledgement. Bind Create local, Add remote and Runtime Setup to the same dialog openers used by the HTML fallback. Mirror hidden and disabled state. Recheck the active section, enabled button and modal state before each native action.
 - `sidebar/rune-dashboard.js` mirrors section, live counts, health, busy state and bounded update labels to the Rune sidebar for the main window. Never forward Instance identities, URLs, paths, raw errors or the entire store. Reuse `dm:navigate` and the existing action facade. Recheck the modal, active tab and update stage before dispatch. A native press dismisses open card menus.
 - `sidebar/`: tab navigation, `dm:nav` event publication, and sidebar resource links. Treat session storage as optional. Start on Instances and keep navigation usable if the webview refuses storage access.
 - `official-versions/`: Version cards, activation dialog, saved Instance defaults, port/env overrides, data-loss acknowledgement, and run/switch actions.
