@@ -215,6 +215,18 @@ mod tests {
         let original = bundle["files"][&image].take();
         bundle["files"][&image] = json!({"encoding":"base64","data":STANDARD.encode("script")});
         assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
+        // Plausible PNG metadata and an intact end marker are insufficient.
+        // Break the compressed stream without changing dimensions or length.
+        let mut corrupt = STANDARD.decode(original["data"].as_str().unwrap())?;
+        let start = corrupt
+            .windows(4)
+            .position(|chunk| chunk == b"IDAT")
+            .unwrap()
+            + 4;
+        corrupt[start] = 0;
+        bundle["files"][&image]["data"] = STANDARD.encode(corrupt).into();
+        assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
+
         bundle["files"][&image] = original;
         bundle["files"][format!("{DIRECTORY}/{MANIFEST}")]["data"] = "[]".into();
         assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
