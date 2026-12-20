@@ -32,6 +32,9 @@ and release content.
   copies. Limit the opt-in Docker fixture to a hosted Linux x64 fork job.
   Run the Rust release-profile integration test separately from AppImage UI
   smoke. Only the test executable contains the Docker fixture.
+  Exercise two disposable accounts through the native credential store on all six
+  verification runners. Use an isolated D-Bus session and ephemeral keyring on Linux.
+  Run the Mac ZIP staging test after packaging. Its baseline must be a temporary copy.
   Never upload files, create tags or publish from verification.
 - workflows/build.yml owns the six-platform release matrix and final upload.
 - workflows/bundle-content.yml produces content.json as a reusable workflow,
@@ -51,7 +54,7 @@ and Linux AppImage files for x64 and arm64. Keep the four legacy update indexes.
 Retain the Rune bundle receipts in CI. Verify artifact transfers, versions and
 hashes before publishing the canonical names from packaging/AGENTS.md.
 
-Keep build jobs read-only. Restrict signing secrets to the macOS keychain setup
+Keep build jobs read-only. Mac releases use the manual ad hoc path only when all five signing inputs are absent. Otherwise require a full identity and notary configuration. Verify the extracted ZIP and mounted DMG before upload. Restrict signing secrets to the macOS keychain setup
 step. Supply platform tools with pinned versions and verified digests. Keep
 shell commands free of interpolated user input and generated secrets.
 

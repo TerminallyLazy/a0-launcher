@@ -31,7 +31,7 @@ Use Rune orderly exit so temporary content is dropped and smoke results reach th
 
 Require absolute Unicode paths for the profile, worker resources, temporary storage and executable. Reject unrepresentable chooser results before JSON encoding. Pass selected installer and folder paths directly to the OS and check acceptance before reporting success.
 
-Guard the final update transaction against ordinary quit, return to an interactive state on handoff failure and notify the worker if a project prompt cancels quit. Determine NSIS architecture from the native machine. Validate the exact staged path, including at most one private Linux retry directory, plus release size and digest. Probe an AppImage with Rune before swapping. Honor extract-and-run mode on restart and restore the old file when launching fails.
+Guard the final update transaction against ordinary quit, return to an interactive state on handoff failure and notify the worker if a project prompt cancels quit. Determine NSIS architecture from the native machine. Validate the exact staged path, including at most one private Linux retry directory, plus release size and digest. Rehearse Mac ZIP staging only with temporary installation copies. Require notarization and a matching team before replacement. Probe an AppImage with Rune before swapping. Honor extract-and-run mode on restart and restore the old file when launching fails.
 
 Run blocking OS services outside the UI thread. On exit, give the worker time to stop gateway children before terminating it. A malformed or oversized worker frame must close the service channel. Use a temporary profile and the bundled interface in smoke mode.
 

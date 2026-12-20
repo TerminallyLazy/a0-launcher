@@ -91,12 +91,16 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [[ -z "$CERT$CERT_PASSWORD" ]]; then
+          if [[ -z "$CERT$CERT_PASSWORD$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
+            echo "::warning::No macOS credentials configured. This build supports manual installation only."
             echo "SKIP_SIGNING=1" >> "$GITHUB_ENV"
             exit 0
           fi
-          test -n "$CERT"
-          test -n "$CERT_PASSWORD"
+          if [[ -z "$CERT" || -z "$CERT_PASSWORD" || -z "$APPLE_ID" || -z "$APPLE_PASSWORD" ||
+                ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::Configure the complete Developer ID certificate and Apple notarization credentials, or leave all five unset."
+            exit 1
+          fi
           keychain="$RUNNER_TEMP/launcher.keychain-db"
           password="$(openssl rand -hex 24)"
           trap 'rm -f "$RUNNER_TEMP/launcher.p12"' EXIT
@@ -108,17 +112,17 @@ jobs:
           security list-keychains -s "$keychain" login.keychain-db
           security default-keychain -s "$keychain"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-          identity="$(security find-identity -p codesigning -v "$keychain" | awk '/"Developer ID Application:/{print $2; exit}')"
-          test -n "$identity"
-          echo "APPLE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          if [[ -n "$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
-            test -n "$APPLE_ID"
-            test -n "$APPLE_PASSWORD"
-            test -n "$APPLE_TEAM_ID"
-            xcrun notarytool store-credentials launcher-notary \
-              --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
-            echo "APPLE_NOTARY_PROFILE=launcher-notary" >> "$GITHUB_ENV"
-          fi
+          identity="$(security find-identity -p codesigning -v "$keychain" | awk '/"Developer ID Application:/{print $2}')"
+          [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo "::error::Expected exactly one Developer ID Application identity."; exit 1; }
+          xcrun notarytool store-credentials launcher-notary \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          # Verify the public signature against the configured team without passing the secret to later steps.
+          team_digest="$(printf '%s' "$APPLE_TEAM_ID" | shasum -a 256 | cut -d' ' -f1)"
+          {
+            echo "APPLE_SIGN_IDENTITY=$identity"
+            echo "APPLE_NOTARY_PROFILE=launcher-notary"
+            echo "A0_MAC_TEAM_SHA256=$team_digest"
+          } >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/package-desktop
         with:
@@ -126,6 +130,12 @@ jobs:
           arch: ${{ matrix.arch }}
           version: ${{ needs.prepare.outputs.build_version }}
           tag: ${{ needs.prepare.outputs.release_tag }}
+
+      - name: Verify the macOS release disk image and update ZIP
+        if: runner.os == 'macOS'
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.build_version }}
+        run: node packaging/scripts/macos-release.js "$RELEASE_VERSION"
 
       - name: Upload release files and receipts only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

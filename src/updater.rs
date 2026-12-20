@@ -170,9 +170,8 @@ mod platform {
     const APP: &str = "Agent Zero Launcher";
     const BUNDLE_ID: &str = "ai.agent0.launcher";
 
-    fn signing_team() -> Result<Option<String>> {
-        let exe = std::env::current_exe()?;
-        let app = macos::bundle_root_from_exe(&exe).context("Missing application bundle")?;
+    fn signing_team(exe: &Path) -> Result<Option<String>> {
+        let app = macos::bundle_root_from_exe(exe).context("Missing application bundle")?;
         let bundle = macos::bundle_info(&app).map_err(anyhow::Error::msg)?;
         ensure!(bundle.id == BUNDLE_ID && !macos::updates_disabled_by_policy(BUNDLE_ID));
         if macos::bundle::check_replaceable(&app, APP).is_err() {
@@ -187,7 +186,7 @@ mod platform {
     }
 
     pub fn mode() -> Result<&'static str> {
-        Ok(if signing_team()?.is_some() {
+        Ok(if signing_team(&std::env::current_exe()?)?.is_some() {
             "macos-zip"
         } else {
             "macos-dmg"
@@ -213,10 +212,21 @@ mod platform {
             return Ok("open");
         }
 
-        let team = signing_team()?.context("No signing team")?;
-        let dir = crate::paths::user_data_dir()?
-            .join("launcher-updates")
-            .join("rune");
+        let exe = std::env::current_exe()?;
+        let team = signing_team(&exe)?.context("No signing team")?;
+        let mac = stage_zip(download, &exe, &crate::paths::user_data_dir()?, team)?;
+        mac.apply_sync().map_err(anyhow::Error::msg)?;
+        let _ = fs::remove_file(&download.path);
+        Ok("restart")
+    }
+
+    fn stage_zip(
+        download: &Download,
+        exe: &Path,
+        profile: &Path,
+        team: String,
+    ) -> Result<MacPlatform> {
+        let dir = profile.join("launcher-updates").join("rune");
         let mut config = UpdaterConfig::new(APP, crate::APP_VERSION).with_updates_dir(&dir);
         config.app_slug = "a0-launcher".into();
         config.bundle_id = BUNDLE_ID.into();
@@ -226,7 +236,7 @@ mod platform {
         config.auto_install_on_ready = false;
         config.install_on_quit = false;
         let mac = MacPlatform::from_bundle(
-            &std::env::current_exe()?,
+            exe,
             config,
             MacUpdateConfig {
                 require_gatekeeper: Some(true),
@@ -241,9 +251,116 @@ mod platform {
         // before its atomic swap. Never fall back to another payload on failure.
         mac.stage_local_zip(&download.version, &download.sha256, &download.path)
             .map_err(anyhow::Error::msg)?;
+        Ok(mac)
+    }
+
+    // Exercise the packaged ZIP as a same-version reinstall. Both the baseline
+    // and the updater's state live under a fresh temporary root.
+    #[test]
+    #[ignore = "requires a freshly built native macOS update ZIP and Rune receipt"]
+    fn packaged_macos_upgrade() -> Result<()> {
+        use macos::receipt::{file_id, read_installed_receipt, read_staged_receipt};
+
+        let arch = update_arch()?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dist/desktop/macos")
+            .join(arch);
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(root.join("a0-launcher.bundle.json"))?)?;
+        ensure!(receipt["app_id"] == BUNDLE_ID && receipt["version"] == crate::APP_VERSION);
+        let notarized = receipt["notarized"]
+            .as_bool()
+            .context("Missing notary status")?;
+        let zip = receipt["artifacts"]
+            .as_array()
+            .context("Missing artifacts")?
+            .iter()
+            .find(|item| item["format"] == "app-zip")
+            .context("Missing update ZIP")?;
+        let source = Path::new(zip["path"].as_str().context("Missing ZIP path")?);
+        ensure!(source.parent() == Some(&root) && source.symlink_metadata()?.is_file());
+
+        let scratch = tempfile::tempdir()?;
+        let profile = scratch.path().canonicalize()?;
+        let updates = profile.join("launcher-updates");
+        fs::create_dir(&updates)?;
+        let version = crate::APP_VERSION;
+        let public = version.strip_suffix(".0").unwrap_or(version);
+        let download = Download {
+            mode: "macos-zip".into(),
+            version: version.into(),
+            path: updates.join(format!("a0-launcher-{public}-macos-{arch}-update.zip")),
+            size: zip["bytes"].as_u64().context("Missing ZIP size")?,
+            sha256: zip["sha256"]
+                .as_str()
+                .context("Missing ZIP checksum")?
+                .into(),
+        };
+        fs::copy(source, &download.path)?;
+        download.validate_path(&profile)?;
+        download.verify(&download.path)?;
+        let install = profile.join("Applications");
+        macos::bundle::unpack_zip(&download.path, &install).map_err(anyhow::Error::msg)?;
+        let app = macos::bundle::find_app_bundle(&install).map_err(anyhow::Error::msg)?;
+        let exe = app.join("Contents/MacOS/a0-launcher");
+        ensure!(exe.canonicalize()? == exe && exe.is_file());
+        let original = file_id(&exe).context("Missing baseline executable")?;
+        let team = signing_team(&exe)?;
+        let state = updates.join("rune");
+
+        // A bad path or an unrelated staging error must not pass a trust check.
+        let reject = |expected: String| -> Result<()> {
+            let error = stage_zip(&download, &exe, &profile, expected)
+                .err()
+                .context("Rune accepted an untrusted package")?;
+            let reason = error.to_string();
+            ensure!(
+                reason.starts_with("update code signature verification failed:")
+                    || reason.starts_with("Gatekeeper rejected update:"),
+                "Unexpected staging error: {reason}"
+            );
+            ensure!(file_id(&exe) == Some(original));
+            ensure!(
+                read_staged_receipt(&state).is_none() && read_installed_receipt(&state).is_none()
+            );
+            Ok(())
+        };
+        let wrong = if team.as_deref() == Some("WRONGTEAM1") {
+            "WRONGTEAM2"
+        } else {
+            "WRONGTEAM1"
+        };
+        reject(wrong.into())?;
+        let Some(team) = team else {
+            ensure!(!notarized);
+            println!("Rune refused the ad hoc ZIP and preserved the disposable app.");
+            return Ok(());
+        };
+        if !notarized {
+            reject(team)?;
+            println!("Rune refused both wrong-team and unnotarized same-team staging.");
+            return Ok(());
+        }
+
+        let mac = stage_zip(&download, &exe, &profile, team)?;
+        ensure!(file_id(&exe) == Some(original));
         mac.apply_sync().map_err(anyhow::Error::msg)?;
-        let _ = fs::remove_file(&download.path);
-        Ok("restart")
+        let installed = read_installed_receipt(&state).context("No installation receipt")?;
+        ensure!(installed.version == version && installed.sha256 == download.sha256);
+        ensure!(
+            file_id(&exe) == Some((installed.dev, installed.ino))
+                && file_id(&exe) != Some(original)
+        );
+        ensure!(read_staged_receipt(&state).is_none());
+        let result = std::process::Command::new(&exe).arg("--version").output()?;
+        ensure!(result.status.success());
+        ensure!(
+            String::from_utf8(result.stdout)?.trim() == format!("a0-launcher {version} (stable)")
+        );
+        println!(
+            "Rune refused the wrong team and replaced the disposable app with the notarized ZIP."
+        );
+        Ok(())
     }
 }
 

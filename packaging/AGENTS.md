@@ -14,6 +14,7 @@ workflow in .github/workflows/build.yml.
 - scripts/desktop-resources.js stages and verifies the minimal data bundle.
 - scripts/showcase.js validates and packages the same-version guide for both local builds and GitHub Actions.
 - scripts/bundle-receipt.js verifies Rune receipts and generates update metadata.
+- scripts/macos-release.js checks the disk image and ZIP before release upload. Verify matching app identity, version, code directory and signatures. For Developer ID builds also require the expected team, Gatekeeper acceptance and stapled tickets.
 - scripts/host-package.js and the platform entry points own the local CLI.
 - scripts/release-version.js normalizes release tags.
 - scripts/release-metadata*.js and scripts/release-assets-stage.js merge the

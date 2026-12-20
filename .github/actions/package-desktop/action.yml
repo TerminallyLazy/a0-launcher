@@ -57,3 +57,13 @@ runs:
       with:
         bundle: dist/desktop/${{ inputs.platform }}/${{ inputs.arch }}
         version: ${{ inputs.version }}
+
+    - name: Check trust and replacement on a disposable macOS installation
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        A0_LAUNCHER_APP_VERSION: ${{ inputs.version }}
+      run: |
+        cargo test --locked --release --bin a0-launcher -- --ignored --exact updater::platform::packaged_macos_upgrade --nocapture \
+          | tee "$RUNNER_TEMP/macos-upgrade.log"
+        grep -Fq '1 passed' "$RUNNER_TEMP/macos-upgrade.log"
