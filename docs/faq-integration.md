@@ -20,6 +20,12 @@ An older profile named `Agent Zero Launcher` can also be reused. If both folders
 
 Local workspaces usually live under `~/agent-zero` or in named Docker volumes. Use **Backup** and **Restore** for the data mounted at `/a0/usr`. A profile copy alone does not include these workspaces or the operating system's saved passwords.
 
+When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** also remove the selected storage. If you mount a folder directly, Launcher asks for confirmation on each creation.
+
+## What does Clone copy?
+
+**Clone** reuses the original image and allocates new ports and a fresh workspace. By default it copies logins, API keys and model settings. Clear those categories to exclude them. Custom Docker variables and mounts outside `/a0/usr` can still be shared.
+
 ## Why is automatic sign-in paused?
 
 The new build cannot read passwords encrypted by Electron. It leaves those encrypted values in place by default, including when you rename an Instance. To restore automatic sign-in, open the Instance menu, choose **Re-enter credentials**, enter the username and password, and select **Save**. For a remote Instance you can also use **Configure → Re-enter**.

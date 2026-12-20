@@ -72,11 +72,40 @@ profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" npm start
 
 This changes only the Launcher profile. It still uses the computer's Docker endpoints, A0 CLI and credential store. The directory remains after exit. Use the smoke test above for an isolated check.
 
-Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the service or guide assets. For tests without a window, use `npm test` and `npm run test:native`.
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+1 through Ctrl+9, or Cmd+1 through Cmd+9 on macOS | Select an attached tab by position. Launcher is first. |
+| Ctrl+Tab or Ctrl+Shift+Tab | Cycle forward or backward through attached tabs. |
+| F5 | Reload the active Instance, including in a detached window. |
+| Ctrl+F or Cmd+F | Find and replace in the project editor. Limit the search to a selection or match by case, whole word or regular expression. |
+| Ctrl+L or Cmd+L | Go to a line in the Docker project editor. |
+| Ctrl+/ or Cmd+/ | Toggle line comments in the editor. |
+| Alt+Up or Alt+Down, or Option+Up or Option+Down on macOS | Move the current line or selection. |
+| Ctrl+D or Cmd+D | Delete the current line or selected lines. Add Shift to duplicate them instead. |
+| Ctrl+S or Cmd+S | Save the active project file. |
+
+The project editor uses Rust regular expressions. Matches must include at least one character. You can refer to capture groups in replacements with `$1` or `${name}`. Look-around and backreferences inside search patterns are unsupported.
+
+## Install the Rune CLI
+
+Install the [Rune CLI](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) for the development loop, checks and packaging. Use the same revision as [.rune-pin.json](../.rune-pin.json) and [Cargo.toml](../Cargo.toml). The setup below works from the repository root in Bash or PowerShell.
+
+```bash
+cargo install --locked --git https://github.com/anomalyco/rune --rev 2788ea8382d6891764d1df7f7755a65fdccd9c4a rune-cli
+rune --version
+rune pins check
+npm run check
+```
+
+Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the project and lockfile. It does not check which CLI your shell found.
+
+Run `npm run dev` to rebuild and restart the app during development. Restart it after edits to the service or guide assets. Use `npm run test:native` to test Rust services, IPC and native controls without a display. Run `npm test` for packaging checks and the historical JavaScript comparison suite.
 
 ## Build a local package
 
-Use Node.js 24 with npm to run the packaging scripts. Build on the target OS and CPU with a native Rust toolchain. Check `node -p "process.arch"`, `rustc -vV` and `rune --version`. Complete [Rune CLI setup](../README.md#develop-and-package) before building.
+Use Node.js 24 with npm to run the packaging scripts. Build on the target OS and CPU with a native Rust toolchain. Check `node -p "process.arch"`, `rustc -vV` and `rune --version`. Complete [Rune CLI setup](#install-the-rune-cli) before building.
 
 ```bash
 npm run desktop:dir
@@ -89,7 +118,7 @@ Choose the first command for a runnable directory or the second for distribution
 | --- | --- |
 | Linux AppImage | Set `APPIMAGETOOL` and `APPIMAGE_RUNTIME_FILE` to the native appimagetool and type-2 runtime paths. The [packaging action](../.github/actions/package-desktop/action.yml) includes pinned downloads and checksums for both CPUs. |
 | Windows setup EXE | Install NSIS 3.13. Set `MAKENSIS` to the compiler path if installed elsewhere. |
-| macOS DMG and update ZIP | Local builds use ad hoc signatures by default. For Developer ID signing set `APPLE_SIGN_IDENTITY`. For notarization also set `APPLE_NOTARY_PROFILE` to a configured notarytool profile. |
+| macOS DMG and update ZIP | Local builds use ad hoc signatures by default. For Developer ID signing set `APPLE_SIGN_IDENTITY`. For notarization also set `APPLE_NOTARY_PROFILE` to a configured notarytool profile. An unnotarized ZIP cannot replace an installed app automatically. |
 
 The platform scripts are `desktop:dist:linux`, `desktop:dist:win` and `desktop:dist:mac`. To inspect a plan for another target without compiling, run `npm run desktop:dist:linux -- --dry-run --arch x64`. Only a native run can validate that build.
 
