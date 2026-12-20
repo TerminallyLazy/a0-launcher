@@ -76,7 +76,16 @@ pub(super) fn command(s: &mut State, action: &str, body: Value) {
     }
 }
 
+// Closing the form invalidates its epoch, including the next credential or
+// Host access write in a remote save. Keep the draft until the last reply.
+pub(super) fn saving(s: &State) -> bool {
+    s.ui.inventory.form.saving
+}
+
 pub(super) fn dialog(s: &State, w: f32, h: f32) -> El {
+    if saving(s) {
+        return note("Saving changes…").role("status");
+    }
     match s.ui.modal.as_str() {
         "inventory.remote" | "inventory.configure" => remote::dialog(s, w),
         "inventory.credentials" => remote::credentials_dialog(s, w),

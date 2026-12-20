@@ -555,9 +555,6 @@ pub(super) fn dialog(s: &State, w: f32) -> El {
     let form = &s.ui.inventory.form;
     let connection = &form.connection;
     let new = form.target.id.is_empty();
-    if form.saving {
-        return note("Saving your remote Instance…");
-    }
     let url = address(&connection.url);
     let https = url.as_ref().is_some_and(|u| u.scheme() == "https");
     let valid = url.is_some()
@@ -819,6 +816,48 @@ mod tests {
             replacement.write(json!({})),
             json!({"username":"user","password":" two spaces "})
         );
+    }
+
+    #[test]
+    fn saving_keeps_the_remote_draft_through_escape_and_releases_it_on_error_or_success() {
+        let mut state = State {
+            root: Some(Default::default()),
+            ..State::default()
+        };
+        state.ui.data = json!({"onboarding":"new"});
+        open(&mut state, None, true);
+        state.ui.inventory.form.login.password = "synthetic".into();
+        state.ui.inventory.form.saving = true;
+        let epoch = state.ui.inventory.epoch;
+        let mut ui = rune::Runtime::new(
+            state,
+            |s, _| layers::overlay(s, MAIN, 800., 600.),
+            (800., 600.),
+            rune::Env::new(true, 1.),
+        );
+        ui.set_window_key(Some(MAIN));
+        ui.frame(0.);
+        assert!(ui.find("close-sheet").is_none());
+        assert!(ui.find("inventory-password").is_none());
+        ui.update(|s, tx| {
+            assert!(on_key(s, &KeyEvent::from(Key::Escape), tx));
+            layers::back(s);
+            assert_eq!(s.ui.modal, "inventory.remote");
+            assert_eq!(s.ui.inventory.epoch, epoch);
+            assert_eq!(s.ui.inventory.form.login.password, "synthetic");
+            failed(s, "Retry saving".into());
+        });
+        ui.frame(0.1);
+        assert!(ui.find("close-sheet").is_some());
+        assert!(ui.find("inventory-password").is_some());
+        ui.update(|s, _| {
+            s.ui.inventory.form.saving = true;
+            s.ui.inventory.form.connection.first_run = false;
+            complete(s);
+            assert!(s.ui.modal.is_empty() && !saving(s));
+            assert!(s.ui.inventory.form.login.password.is_empty());
+            assert!(!s.ui.edits.get_mut().contains_key("inventory-password"));
+        });
     }
 
     #[test]

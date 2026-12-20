@@ -53,6 +53,10 @@ pub(super) fn command(s: &mut State, action: &str, body: Value) {
     }
 }
 
+pub(super) fn saving(s: &State) -> bool {
+    s.ui.versions.form.saving
+}
+
 pub(super) fn close(s: &mut State) {
     let model = &mut s.ui.versions;
     model.form = create::Form::default();

@@ -1,5 +1,15 @@
 use super::*;
 
+fn dismissible(s: &State, route: &str) -> bool {
+    match route {
+        "access.open" => !access::saving(s),
+        "versions.create" | "versions.run" => !versions::saving(s),
+        _ if route.starts_with("runtime.") => runtime::dismissible(s),
+        _ if route.starts_with("inventory.") => !inventory::saving(s),
+        _ => true,
+    }
+}
+
 pub(super) fn back(s: &mut State) {
     if s.ui.choices.take().is_some() || s.ui.confirm.take().is_some() {
         return;
@@ -7,7 +17,7 @@ pub(super) fn back(s: &mut State) {
     if progress::visible(s) && s.ui.owner.is_empty() {
         progress::background(s);
     } else {
-        if s.ui.modal.starts_with("runtime.") && !runtime::dismissible(s) {
+        if !dismissible(s, &s.ui.modal) {
             return;
         }
         if !inventory::cancel_first_run(s) {
@@ -193,7 +203,7 @@ pub(crate) fn overlay(s: &State, key: &str, w: f32, h: f32) -> El {
             .shrink()
             .truncate(),
     );
-    if !progress && (!route.starts_with("runtime.") || runtime::dismissible(s)) {
+    if !progress && dismissible(s, route) {
         header = header.child(
             button("close-sheet", "×", Style::Quiet, true, back)
                 .label("Close")

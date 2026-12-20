@@ -38,7 +38,7 @@ pub(super) struct Form {
     initial_models: Value,
     ports: String,
     environment: String,
-    saving: bool,
+    pub(super) saving: bool,
 }
 
 fn unused_name(data: &Value) -> String {
@@ -279,7 +279,7 @@ fn pick_folder(s: &mut State) {
         "chooseHostAccessFolder",
         json!({"defaultPath":form.folder()}),
         move |s, result| {
-            if s.ui.versions.epoch != epoch {
+            if s.ui.versions.epoch != epoch || saving(s) {
                 return;
             }
             let path = match result {
@@ -468,6 +468,35 @@ pub(super) fn smoke_check(s: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_write_protects_the_submitted_draft_and_unlocks_on_failure() {
+        let mut s = State::default();
+        s.ui.data = json!({"dockerAvailable":true,
+            "versions":[{"id":"latest","availability":"installed"}]});
+        for mode in [Mode::First, Mode::Create, Mode::Run] {
+            show_form(&mut s, "latest", mode);
+            assert!(!s.ui.modal.is_empty());
+            let epoch = s.ui.versions.epoch;
+            let form = &mut s.ui.versions.form;
+            form.models["models"]["Main"]["model"] = "fixture-model".into();
+            form.saving = true;
+            layers::back(&mut s);
+            assert_eq!(s.ui.versions.epoch, epoch);
+            assert!(saving(&s));
+            // A missing worker fails the actual defaults request synchronously.
+            s.ui.versions.form.saving = false;
+            submit(&mut s);
+            assert!(!saving(&s) && !s.ui.modal.is_empty());
+            assert!(
+                s.ui.notice
+                    .as_ref()
+                    .is_some_and(|n| n.text.contains("service"))
+            );
+            layers::back(&mut s);
+            assert!(s.ui.modal.is_empty());
+        }
+    }
 
     #[test]
     fn ordinary_run_does_not_switch_or_pull_but_create_pulls_channels() {

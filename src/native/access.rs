@@ -637,7 +637,14 @@ fn connection(s: &State, live: &Value) -> El {
     block
 }
 
+pub(super) fn saving(s: &State) -> bool {
+    s.ui.access.waiting == "save"
+}
+
 pub(super) fn dialog(s: &State, _w: f32, _h: f32) -> El {
+    if saving(s) {
+        return note("Saving Host access…").role("status");
+    }
     let model = &s.ui.access;
     if !model.target.current(s) {
         return col().w_full().gap(16.)
@@ -661,16 +668,7 @@ pub(super) fn dialog(s: &State, _w: f32, _h: f32) -> El {
         .child(diagnostics::details(s, live));
     let mut footer = row().w_full().center_y().gap(8.);
     if !ready {
-        footer = footer.child(label(
-            if model.waiting == "save" {
-                "Saving…"
-            } else {
-                "Working…"
-            },
-            13.,
-            500.,
-            BLUE,
-        ));
+        footer = footer.child(label("Working…", 13., 500., BLUE));
     }
     page.child(
         footer
@@ -680,7 +678,7 @@ pub(super) fn dialog(s: &State, _w: f32, _h: f32) -> El {
                 "Cancel",
                 Style::Normal,
                 true,
-                dismiss,
+                layers::back,
             ))
             .child(button(
                 "host-save",
@@ -728,6 +726,32 @@ mod tests {
         state.ui.tabs = json!({"tabs":[]});
         assert!(!poll(&mut state));
         assert!(state.ui.access.setup_pending.is_none());
+    }
+
+    #[test]
+    fn host_access_does_not_offer_cancel_after_submitting_permissions() {
+        let mut s = State::default();
+        s.ui.data = json!({"remoteInstances":[{"id":"team","url":"https://team.example.test/"}]});
+        open(&mut s, &json!({"kind":"remote","id":"team"}));
+        s.ui.access.waiting = "save";
+        let mut rt = rune::Runtime::new(
+            s,
+            |s, _| layers::overlay(s, MAIN, 800., 600.),
+            (800., 600.),
+            rune::Env::new(true, 1.),
+        );
+        rt.frame(0.);
+        assert!(rt.find("sheet-access.open").is_some());
+        assert!(rt.find("host-cancel").is_none());
+        assert!(rt.find("close-sheet").is_none());
+        layers::back(&mut rt.state);
+        assert_eq!(rt.state.ui.modal, "access.open");
+        // Service errors unlock the original form so users can edit or close it.
+        rt.update(|s, _| s.ui.access.waiting = "");
+        rt.frame(0.1);
+        assert!(rt.find("host-cancel").is_some());
+        layers::back(&mut rt.state);
+        assert!(rt.state.ui.modal.is_empty());
     }
 
     #[test]
