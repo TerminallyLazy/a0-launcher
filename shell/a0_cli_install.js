@@ -7,6 +7,32 @@ const semver = require('semver');
 const A0_CLI_INSTALL_SCRIPT_URL = 'https://raw.githubusercontent.com/agent0ai/a0-connector/main/install.sh';
 const A0_CLI_INSTALL_SCRIPT_URL_WINDOWS = 'https://raw.githubusercontent.com/agent0ai/a0-connector/main/install.ps1';
 const A0_CLI_RELEASE_API_URL = 'https://api.github.com/repos/agent0ai/a0-connector/releases/latest';
+const CLI_MAINTENANCE_TIMEOUT_MS = 3 * 60 * 1000;
+let maintenanceRunning = false;
+
+async function waitForMaintenance(start) {
+  if (maintenanceRunning) {
+    const error = new Error('A0 CLI maintenance is still running.');
+    error.code = 'CLI_MAINTENANCE_BUSY';
+    throw error;
+  }
+  maintenanceRunning = true;
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('A0 CLI maintenance timed out. It may still be running.');
+      error.code = 'CLI_MAINTENANCE_TIMEOUT';
+      reject(error);
+    }, CLI_MAINTENANCE_TIMEOUT_MS);
+  });
+  // The original CLI can already have exited. Keep draining the updater's
+  // inherited pipes and prevent overlapping writes until actual completion.
+  const completion = start().finally(() => {
+    clearTimeout(timer);
+    maintenanceRunning = false;
+  });
+  return Promise.race([completion, deadline]);
+}
 
 function normalizeA0CliVersion(value) {
   const match = String(value || '').match(/\bv?(\d+\.\d+(?:\.\d+)?)\b/i);
@@ -40,8 +66,8 @@ function a0CliInstallCommand(platform = process.platform, scriptPath = '') {
     const script = [
       'tmp="$(mktemp "${TMPDIR:-/tmp}/a0-cli-install.XXXXXX")" || exit 1',
       'trap \'rm -f "$tmp"\' EXIT INT TERM',
-      `if command -v curl >/dev/null 2>&1; then curl -LsSf '${A0_CLI_INSTALL_SCRIPT_URL}' -o "$tmp"`,
-      `elif command -v wget >/dev/null 2>&1; then wget -qO "$tmp" '${A0_CLI_INSTALL_SCRIPT_URL}'`,
+      `if command -v curl >/dev/null 2>&1; then curl -LsSf --max-time 30 '${A0_CLI_INSTALL_SCRIPT_URL}' -o "$tmp" || exit 1`,
+      `elif command -v wget >/dev/null 2>&1; then wget -T 30 -t 1 -qO "$tmp" '${A0_CLI_INSTALL_SCRIPT_URL}' || exit 1`,
       'else echo "curl or wget is required to install A0 CLI." >&2; exit 127; fi',
       'sh "$tmp"'
     ].join('; ');
@@ -52,7 +78,11 @@ function a0CliInstallCommand(platform = process.platform, scriptPath = '') {
   throw error;
 }
 
-async function runA0CliInstaller({ platform = process.platform, spawn = childProcess.spawn, env = process.env, fetch = globalThis.fetch } = {}) {
+function runA0CliInstaller(options) {
+  return waitForMaintenance(() => installA0Cli(options));
+}
+
+async function installA0Cli({ platform = process.platform, spawn = childProcess.spawn, env = process.env, fetch = globalThis.fetch } = {}) {
   let tempDir;
   try {
     let scriptPath = '';
@@ -114,7 +144,7 @@ function runA0CliUpdate(cli, { spawn = childProcess.spawn, env = process.env } =
     return Promise.reject(error);
   }
 
-  return new Promise((resolve, reject) => {
+  return waitForMaintenance(() => new Promise((resolve, reject) => {
     let output = '';
     let child;
     try {
@@ -141,7 +171,7 @@ function runA0CliUpdate(cli, { spawn = childProcess.spawn, env = process.env } =
       error.code = 'CLI_UPDATE_FAILED';
       reject(error);
     });
-  });
+  }));
 }
 
 module.exports = {

@@ -605,6 +605,36 @@ test('saving Host access off invalidates an older startup still awaiting credent
   assert.equal(tab.hostAccessConfig.configured, false);
 });
 
+test('Disconnect while preparing a gateway stays in effect until explicit Reconnect', async () => {
+  const tab = {
+    id: 'tab', kind: 'remote', instanceId: 'remote-1', url: 'https://example.test/',
+    hostAccess: { state: 'connecting' }
+  };
+  const starts = [];
+  const { worker, tabs } = workerFixture({
+    getHostAccessSettings: async () => ({ instances: { 'remote:remote-1': { configured: true } } })
+  }, {
+    start: key => { starts.push(key); return { state: 'connected' }; },
+    stop() {}, disconnect: () => false, isSuppressed: () => false,
+    statusFor: () => ({ state: 'disconnected' })
+  });
+  tabs.set(tab.id, tab);
+  Object.assign(worker, {
+    resolveTabHostWorkspace: async () => ({ path: '/test-workspace' }),
+    ensureA0CliInstalled: async () => {},
+    findA0CliBinary: async () => '/test-cli',
+    coreSupportsLauncherGateway: async () => true,
+    instanceCredentialsForCliTarget: async () => null
+  });
+  const pending = worker.startHostGatewayForTab(tab);
+  assert.equal(worker.disconnectHostGatewayForTab(tab).suppressed, true);
+  assert.equal(await pending, null);
+  assert.equal((await worker.restartHostGatewayForTab(tab)).suppressed, true);
+  assert.deepEqual(starts, []);
+  assert.equal((await worker.reconnectHostGatewayForTab(tab)).state, 'connected');
+  assert.deepEqual(starts, ['remote:remote-1']);
+});
+
 test('CLI maintenance resumes only live eligible tabs, including starts deferred during handoff', async () => {
   const resumed = [];
   const { worker, tabs } = workerFixture({}, {

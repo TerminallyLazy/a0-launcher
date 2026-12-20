@@ -631,6 +631,10 @@ function liveGatewayTab(tab) {
   return !!tab && !closing && instanceTabs.get(tab.id) === tab && !tab.browser?.isDestroyed?.();
 }
 
+function gatewaySuppressed(tab) {
+  return tab.hostAccess?.suppressed === true || hostGatewaySupervisor.isSuppressed(hostGatewayLeaseKey(tab));
+}
+
 async function pauseHostGatewaysForCli({ retryMissing = false } = {}) {
   if (pausedGatewayTabs) throw new Error('CLI maintenance is already in progress.');
   const paused = new Set();
@@ -639,7 +643,7 @@ async function pauseHostGatewaysForCli({ retryMissing = false } = {}) {
     if (pausedGatewayTabs !== paused) return;
     pausedGatewayTabs = null;
     for (const tab of paused) {
-      if (liveGatewayTab(tab) && !hostGatewaySupervisor.isSuppressed(hostGatewayLeaseKey(tab))) {
+      if (liveGatewayTab(tab) && !gatewaySuppressed(tab)) {
         void restartHostGatewayForTab(tab);
       }
     }
@@ -666,11 +670,12 @@ async function pauseHostGatewaysForCli({ retryMissing = false } = {}) {
 
 async function startHostGatewayForTab(tab, { force = false } = {}) {
   if (!liveGatewayTab(tab)) return null;
+  if (tab.hostAccess?.suppressed || tab.canReload === false) return tab.hostAccess;
   const version = (Number(tab.a0TagLeaseVersion) || 0) + 1;
   tab.a0TagLeaseVersion = version;
   if (pausedGatewayTabs) {
     pausedGatewayTabs.add(tab);
-    return null;
+    return tab.hostAccess;
   }
   // A newer launch owns the same tab after settings change. The earlier
   // launch may still be waiting on the old workspace, CLI or credentials.
@@ -778,7 +783,7 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
     }), config);
     return null;
   }
-  if (!current() || hostGatewaySupervisor.isSuppressed(hostGatewayLeaseKey(tab))) return null;
+  if (!current() || gatewaySuppressed(tab)) return null;
   const launch = {
     cli,
     host,
@@ -801,10 +806,15 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
 async function restartHostGatewayForTab(tab) {
   if (!liveGatewayTab(tab)) return null;
   const leaseKey = hostGatewayLeaseKey(tab);
-  if (hostGatewaySupervisor.isSuppressed(leaseKey)) {
+  if (gatewaySuppressed(tab)) {
     const version = tab.a0TagLeaseVersion;
-    const settings = await dockerManager.getHostAccessSettings();
-    if (!liveGatewayTab(tab) || tab.a0TagLeaseVersion !== version || !hostGatewaySupervisor.isSuppressed(leaseKey)) return null;
+    let settings;
+    try {
+      settings = await dockerManager.getHostAccessSettings();
+    } catch {
+      return tab.hostAccess;
+    }
+    if (!liveGatewayTab(tab) || tab.a0TagLeaseVersion !== version || !gatewaySuppressed(tab)) return null;
     const identity = hostAccessIdentity(tab);
     const config = identity
       ? resolveInstanceHostAccess(settings, identity, tab.hostAccessConfig)
@@ -938,17 +948,23 @@ async function maybeStartComputerUseSetup(tab, status = tab?.hostAccess || {}) {
 }
 
 function disconnectHostGatewayForTab(tab) {
-  if (!tab || !instanceTabs.has(tab.id)) return null;
+  if (!liveGatewayTab(tab)) return null;
   const leaseKey = hostGatewayLeaseKey(tab);
-  if (!hostGatewaySupervisor.disconnect(leaseKey)) return null;
+  const stopped = hostGatewaySupervisor.disconnect(leaseKey);
+  // Disconnect is available while preparing a lease, before there is a
+  // child for the supervisor to stop or remember as suppressed.
+  if (!stopped && tab.hostAccess?.state !== 'connecting') return null;
   tab.a0TagLeaseVersion = (Number(tab.a0TagLeaseVersion) || 0) + 1;
-  return hostGatewaySupervisor.statusFor(leaseKey);
+  pausedGatewayTabs?.delete(tab);
+  if (stopped) return hostGatewaySupervisor.statusFor(leaseKey);
+  const status = hostAccessStatus('disconnected', { suppressed: true });
+  setTabHostAccess(tab, status);
+  return status;
 }
 
 async function reconnectHostGatewayForTab(tab) {
-  if (!tab || !instanceTabs.has(tab.id)) return null;
+  if (!liveGatewayTab(tab) || !gatewaySuppressed(tab)) return null;
   const leaseKey = hostGatewayLeaseKey(tab);
-  if (!hostGatewaySupervisor.isSuppressed(leaseKey)) return null;
   hostGatewaySupervisor.stop(leaseKey, 'user_reconnect');
   setTabHostAccess(tab, hostAccessStatus('connecting', {
     message: 'Reconnecting this computer…'

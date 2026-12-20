@@ -42,8 +42,8 @@ test('CLI installer uses the official fixed script on every supported platform',
   const linux = a0CliInstallCommand('linux');
   assert.equal(linux.command, 'sh');
   assert.match(linux.args.at(-1), /agent0ai\/a0-connector\/main\/install\.sh/);
-  assert.match(linux.args.at(-1), /curl/);
-  assert.match(linux.args.at(-1), /wget/);
+  assert.match(linux.args.at(-1), /then curl [^;]*--max-time 30 [^;]*\|\| exit 1/);
+  assert.match(linux.args.at(-1), /then wget -T 30 -t 1 [^;]*\|\| exit 1/);
 
   const scriptPath = "C:\\Users\\Test User's è\\install.ps1";
   const windows = a0CliInstallCommand('win32', scriptPath);
@@ -114,6 +114,42 @@ test('CLI updater runs a0 update and reports failure', async () => {
   child.emit('close', 0, null);
   await assert.rejects(handoffFailed, { code: 'CLI_UPDATE_FAILED' });
   await assert.rejects(runA0CliUpdate('', { spawn }), { code: 'TERMINAL_UNAVAILABLE' });
+});
+
+test('a stalled CLI handoff times out even with a success line and keeps later installs from overlapping', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough()
+  });
+  const pending = runA0CliUpdate('/fixture/a0', { spawn: () => child });
+  child.emit('exit', 0, null);
+  child.stdout.write('Update complete. Run a0.\n');
+  t.mock.timers.tick(180000);
+  await assert.rejects(pending, { code: 'CLI_MAINTENANCE_TIMEOUT' });
+  assert.equal(child.stdout.destroyed, false);
+  await assert.rejects(runA0CliInstaller({
+    platform: 'linux', spawn: () => assert.fail('The updater still owns its output pipes')
+  }), { code: 'CLI_MAINTENANCE_BUSY' });
+  child.emit('close', 0, null);
+  await Promise.resolve();
+
+  const retry = new EventEmitter();
+  const install = runA0CliInstaller({ platform: 'linux', spawn: () => retry });
+  retry.emit('exit', 0, null);
+  assert.deepEqual(await install, { installed: true });
+});
+
+test('a stalled installer releases its caller while keeping supervision until exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = new EventEmitter();
+  const pending = runA0CliInstaller({ platform: 'linux', spawn: () => child });
+  t.mock.timers.tick(180000);
+  await assert.rejects(pending, { code: 'CLI_MAINTENANCE_TIMEOUT' });
+  await assert.rejects(runA0CliUpdate('/fixture/a0', {
+    spawn: () => assert.fail('The previous installer has not exited')
+  }), { code: 'CLI_MAINTENANCE_BUSY' });
+  child.emit('exit', 1, null);
+  await new Promise(resolve => setImmediate(resolve));
 });
 
 test('Windows installer downloads before spawning and cleans up on success and failure', async () => {
