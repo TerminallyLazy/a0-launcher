@@ -15,7 +15,7 @@ This scope owns top-level project policy, product language, release/version expe
 Root-owned files and folders:
 
 - `AGENTS.md`: repo-wide DOX rail and Child DOX Index.
-- `README.md`: public product overview, current installer links, migration notes, quick start and the two screenshots under `docs/res/`. Keep download links on the designated fork and distinguish installers from updater assets.
+- `README.md`: public product overview, current installer links, migration notes, measured size and startup comparisons, quick start and the two screenshots under `docs/res/`. Keep download links on the designated fork and distinguish installers from updater assets.
 - `package.json` and `package-lock.json` own the public release version, npm scripts and default fork metadata.
 - `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `rune.toml` and `.rune-pin.json` own the native launcher, Windows executable resources and pinned build inputs.
 - `.gitignore`, `LICENSE`: repository metadata.

@@ -1,27 +1,69 @@
 # Release checks
 
-This checklist covers [v1.12](https://github.com/TerminallyLazy/a0-launcher/releases/tag/v1.12) of `TerminallyLazy/a0-launcher`. The public macOS builds are ad hoc signed. The local Developer ID check below used a separate build. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
+The [v1.12 release](https://github.com/TerminallyLazy/a0-launcher/releases/tag/v1.12) uses [`3f76eba`](https://github.com/TerminallyLazy/a0-launcher/commit/3f76eba197b3ff090d018d1fd9410e79d65e8f06) on the fork. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to Electron.
 
 ## Native desktop verification
 
-The [hosted run at `7f0c1d3`](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50662059273) passed all ten jobs on 2026-12-20. The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) checks three development builds. Its six opt-in jobs also exercised the packaged interface and the native credential store with two disposable accounts on each platform and CPU.
+All ten [pre-release jobs](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50668500824) and all three [main checks](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50670652363) passed on December 20, 2026. Each of the six package jobs ran the desktop smoke test and exercised the native credential store with two disposable accounts.
 
 | Platform | Packaged checks on x64 and ARM64 |
 | --- | --- |
-| macOS | Verified the disk image, launched the app from the ZIP and checked the updater's handling of ad hoc builds. |
-| Windows | Installed, launched, reinstalled and removed an isolated copy. |
-| Linux | Exercised AppImage replacement and rollback. The x64 job also ran the Rust service against a disposable Docker container. |
+| macOS | Verified the disk image, launched the app from the update ZIP and checked how the updater handles ad hoc builds. |
+| Windows | Installed, launched, reinstalled and removed a copy under a disposable Windows account. |
+| Linux | Tested AppImage replacement and rollback. The x64 job also ran the Rust service against a disposable Docker container. |
 
-The hosted window tests use synthetic login pages to check session isolation, detaching and reattaching. The README images use sample data. Fresh captures of the signed Mac build confirmed the opaque title bar and original wordmark.
+The macOS ARM64 development build also ran with the CPU renderer. The hosted window tests use synthetic login pages to check session isolation, detaching and reattaching. The README screenshots use sample data.
 
 ### Local Apple Silicon checks
 
-A local Developer ID build at `1379d4f` used [Agent Zero 2.16](https://github.com/agent0ai/agent-zero/commit/2b0b3a416d80638379dc575798a4174ab4d3e1d9) in a disposable Linux VM with no host mounts. The app, update ZIP contents and disk image passed signature checks. Rune refused a different signing team and an unnotarized update from the same team. A successful notarized update remains unverified.
+The local Apple silicon app connected to [Agent Zero 2.16](https://github.com/agent0ai/agent-zero/commit/2b0b3a416d80638379dc575798a4174ab4d3e1d9) in a disposable Linux VM with no host mounts.
 
-- **WebUI** — Manual login and chat used the real backend and a local model. A reply arrived in a detached window and survived reattachment and reload. Reopening a closed tab required login again.
-- **Workspace** — The packaged service created an Instance from the official ARM64 image. Stopping it preserved its settings. Removing it cleared the matching Host access entry and kept the named volume. Recreating it recovered a marker file. Backup and Restore used simulated file pickers and a separate destination volume. All 55 restored files matched the archive by SHA-256.
-- **v1.12 candidate** — At `d697034`, a second restore matched all 57 files. A selective clone copied seven of 18 fixture files to a new volume with Host access disabled. The profile test used the Electron state writer with placeholder encrypted values and verified that the records survived edits and restart.
-- **Sign-in and Host access** — Local and saved remote entries pointed to the same loopback server. With a temporary in-memory credential store and simulated window callbacks, each signed in and reconnected an A0 CLI 2.17 gateway. All five host permissions stayed off. Direct CLI requests exercised the A0 Tag response format separately. Live control of a user's desktop remains unverified.
+- **WebUI** — After manual sign-in, a local model replied in a detached window. The reply survived reattachment and reload. Closing the tab and reopening it required login again. The tab name control stayed beside the tabs, and the expanded wordmark showed the entire final letter.
+- **Storage** — Backup and Restore used simulated file pickers and separate Docker volumes. All 59 restored files matched their SHA-256 hashes. A selective clone copied seven of 18 files into a new volume with Host access off.
+- **Profile migration** — A profile created with the Electron v1.11 writer kept its settings, grants and placeholder encrypted records across edits and restart. Saved logins require credential re-entry.
+- **Host access** — Local and remote entries pointed to the same loopback server. Each reconnected an A0 CLI 2.17 gateway with all five host permissions off. The credential store and native window callbacks were simulated. A0 Tag refused a request without Computer Use permission. Live desktop control and first-time WSL setup remain unverified.
+
+Local Apple silicon and Intel builds passed [Developer ID checks](running-ui.md#verify-a-mac-build). The apps and disk images carried secure timestamps and the same Team ID. Both apps used the hardened runtime. The Intel app was cross-compiled and inspected locally. The updater rejected a different team and an unnotarized update from the same team. A successful notarized update remains unverified.
+
+## Public downloads
+
+The [release workflow](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50671204107) published 13 assets. We downloaded each file without signing in and checked GitHub’s byte count and SHA-256 digest. Repeating the packaging workflow’s final step locally with the six build outputs and installation guide reproduced all 13 files byte for byte. The six installer links in the README and release notes pointed to the correct files.
+
+- Both macOS DMGs contained the same app as the corresponding update ZIP. The apps passed strict ad hoc signature checks. The public builds are unnotarized. Windows installers are unsigned.
+- Package inspection checked the installed executable architecture, embedded version, launcher icon and bundled resources for all six targets. The four compatibility indexes matched the sizes and SHA-512 hashes of the six update files. All seven guide files in `content.json` matched the tagged sources.
+- The public Apple silicon app passed the two-Instance smoke test. Its Rust service recognized v1.12 on startup and during a manual check. It cached the published guide and verified all eight platform downloads with simulated platform responses. The test stopped before installation.
+
+## Size and startup measurements
+
+The [README comparison](../README.md#benchmarks) pairs the same OS, CPU and installer format from [Electron v1.11](https://github.com/agent0ai/a0-launcher/releases/tag/v1.11) and [Rune v1.12](https://github.com/TerminallyLazy/a0-launcher/releases/tag/v1.12). One MB is one million bytes. We calculated reductions from unrounded byte counts.
+
+| Installer · Electron v1.11 → Rune v1.12 | x64 | ARM64 |
+| --- | ---: | ---: |
+| macOS (DMG) | 131.9 → 33.0 MB (75% smaller) | 127.0 → 31.0 MB (76% smaller) |
+| Windows (EXE) | 119.9 → 19.0 MB (84% smaller) | 113.4 → 17.1 MB (85% smaller) |
+| Linux (AppImage) | 136.1 → 28.1 MB (79% smaller) | 134.7 → 27.4 MB (80% smaller) |
+
+App sizes below sum regular files inside each extracted Mac app, excluding symlinks.
+
+| Public Apple silicon build | App size | Median startup | Range |
+| --- | ---: | ---: | ---: |
+| Electron v1.11 | 313.2 MB | 1,281 ms | 1,267–1,666 ms |
+| Rune v1.12 | 63.7 MB | 251 ms | 216–288 ms |
+
+We ran the apps from the public ARM64 DMGs on one Apple M4 Pro with macOS 27.0.1. After one warmup per app, we timed ten pairs, alternating which app started first. Each had its own empty profile with onboarding complete. Both ran offline under the same macOS sandbox with local content and simulated CLI and Docker commands.
+
+A monotonic clock ran from process launch until macOS Accessibility found **No Instances yet** and an enabled **Add remote Instance** button in the same non-minimized window. We waited 12 ms between probes. The measurement includes [Electron’s splash animation](https://github.com/agent0ai/a0-launcher/blob/v1.11/shell/main.js#L1370-L1473).
+
+For this isolated test, Electron used a mock keychain and forced renderer accessibility. Its Chromium sandbox could not nest inside the offline macOS sandbox, so we disabled the inner sandbox for the benchmark only. These timings cover warm dashboard startup on this Mac. First-run setup, Docker startup and model speed are outside the measurement.
+
+<details><summary>Individual launches in milliseconds</summary>
+
+- **Electron** — 1665.6, 1337.0, 1306.2, 1277.2, 1268.0, 1287.9, 1267.0, 1284.4, 1276.0, 1275.0
+- **Rune** — 266.0, 287.7, 255.9, 238.4, 267.3, 256.1, 245.1, 233.1, 238.6, 216.0
+
+</details>
+
+The chart uses both releases’ Launcher icons. The platform, Electron and Rust marks come from [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0/icons) ([CC0](https://github.com/simple-icons/simple-icons/blob/11.15.0/LICENSE.md)).
 
 ## Source and artifacts
 

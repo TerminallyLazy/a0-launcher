@@ -11,6 +11,7 @@ These docs explain the product and workflows. Durable implementation contracts b
 This scope owns:
 
 - `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging, Mac signature verification and Linux diagnostics. Keep Rune CLI installation and keyboard shortcuts here so the README can stay focused on migration status and first launch.
+- `res/launcher-benchmarks.png` and `res/launcher-benchmarks-mobile.png` show the same release measurements. Keep the numerical tables and test conditions in `release-todos.md`, verify both layouts, and use the actual app icons for the compared versions.
 - `res/launcher-dashboard.png` is the full dashboard below the README title.
 - `res/launcher-installation.png` shows the walkthrough under Working with Instances.
 - `faq-integration.md` covers the Rune migration, profiles, passwords, trust, how Instance removal affects Host access and A0 Tag, updates and the relationship to Agent Zero.
@@ -25,6 +26,7 @@ This scope owns:
 - Update docs when setup, release, local run, or troubleshooting workflows change.
 - Match the six README download links to the public installer names and distinguish hosted signing from local Developer ID verification. Keep fork-only, no-upload package checks separate from tag-based release checks. Document synthetic login, splash replacement and browser-session isolation as fixture checks. Include the macOS CPU renderer check when describing native window tests.
 - Keep README setup aligned with the Rune revision in `.rune-pin.json`, root npm scripts and CI. Verify the CLI version separately from project pins. Distinguish the Rune host, Wry webviews, same-executable Rust service and build-time Node tooling. Keep the archived JavaScript comparison suite out of active setup and verification.
+- Compare published installer sizes for matching operating systems, CPUs and formats. For startup timings, record the versions, machine, profile state, measurement endpoint, sample count and any test-only launch settings in `release-todos.md`.
 - Lead the README with the Cargo-only startup command. Link the optional isolated preview separately. Explain that an absolute profile override changes Launcher state only. Normal launches can maintain the system A0 CLI and use real Docker endpoints.
 - Document credential re-entry and the health-only certificate option against the current UI. Distinguish a missing compatible update from a failed check. Separate fork release checks from backend and CLI sources. Keep historical Windows evidence clearly dated and scoped to its original build.
 - Document the Linux microphone prompt as permission for an entire tab. Distinguish the visible page requirement for starting voice input from the lifetime of an existing grant. Describe signed macOS updates and manual handoff separately.

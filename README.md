@@ -1,4 +1,4 @@
-# Agent Zero Launcher
+# <img src="shell/assets/icon.png" width="32" height="32" alt="" /> Agent Zero Launcher
 
 Run [Agent Zero](https://github.com/agent0ai/agent-zero) locally with Docker or connect to a remote server. Switch between Instances in tabs or open them in separate windows.
 
@@ -10,7 +10,7 @@ Run [Agent Zero](https://github.com/agent0ai/agent-zero) locally with Docker or 
 
 **Launcher now runs on Rust and Rune.** Rune draws the dashboard, tabs, settings and project editor. The same executable runs the Rust backend. Only Agent Zero’s WebUI uses an isolated system webview. The app bundles no Electron, Chromium or Node.js runtime.
 
-[Package and credential checks](docs/release-todos.md#native-desktop-verification) passed on macOS, Windows and Linux for x64 and ARM64. [Live Mac testing](docs/release-todos.md#local-apple-silicon-checks) covered sign-in, chat, backup and restore.
+We [verified all 13 release files](docs/release-todos.md#public-downloads) and tested [six desktop packages](docs/release-todos.md#native-desktop-verification) on macOS, Windows and Linux. [Live Mac testing](docs/release-todos.md#local-apple-silicon-checks) covered sign-in, chat, backup and restore.
 
 ## Download [v1.12](https://github.com/TerminallyLazy/a0-launcher/releases/tag/v1.12)
 
@@ -20,9 +20,18 @@ Run [Agent Zero](https://github.com/agent0ai/agent-zero) locally with Docker or 
 | Windows | [x64 · EXE](https://github.com/TerminallyLazy/a0-launcher/releases/download/v1.12/a0-launcher-1.12-windows-x64.exe) | [ARM64 · EXE](https://github.com/TerminallyLazy/a0-launcher/releases/download/v1.12/a0-launcher-1.12-windows-arm64.exe) |
 | Linux | [x64 · AppImage](https://github.com/TerminallyLazy/a0-launcher/releases/download/v1.12/a0-launcher-1.12-linux-x64.AppImage) | [ARM64 · AppImage](https://github.com/TerminallyLazy/a0-launcher/releases/download/v1.12/a0-launcher-1.12-linux-arm64.AppImage) |
 
-The public macOS builds are ad hoc signed and unnotarized. The Windows installers are unsigned. Linux users need [GTK and WebKitGTK](docs/running-ui.md#platform-prerequisites).
+The public macOS builds are [ad hoc signed and unnotarized](docs/running-ui.md#verify-a-mac-build). On Windows, the installer is unsigned and Launcher requires [WebView2](docs/running-ui.md#platform-prerequisites). Linux users need [GTK and WebKitGTK](docs/running-ui.md#platform-prerequisites).
 
 **Switching from Electron?** Quit the old app and open this build manually. Launcher reuses your profile and workspaces. To restore automatic sign-in, [re-enter saved credentials](docs/faq-integration.md#why-is-automatic-sign-in-paused) once per Instance.
+
+## Benchmarks
+
+Rune v1.12 installers are **75–85% smaller** than [Electron v1.11](https://github.com/agent0ai/a0-launcher/releases/tag/v1.11). On an M4 Pro, median dashboard startup fell from **1,281 ms to 251 ms** over 10 warm, offline launches per build. [Method and data](docs/release-todos.md#size-and-startup-measurements)
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/res/launcher-benchmarks-mobile.png">
+  <img src="docs/res/launcher-benchmarks.png" alt="Electron v1.11 and Rune v1.12. Median dashboard startup took 80% less time across ten warm offline launches per version. The linked results list installer sizes for each OS and CPU." width="100%" />
+</picture>
 
 ## Run from source
 
