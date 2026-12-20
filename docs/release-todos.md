@@ -1,63 +1,67 @@
-# Release Checks
+# Release checks
 
-Use this checklist before cutting the next Launcher release. Build each executable from the release tag, then upload its matching updater metadata and `content.json`.
+This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
-## Artifacts
+## Source and artifacts
 
-- Windows x64 and arm64: `a0-launcher-<version>-windows-<arch>.exe` (NSIS).
-- macOS x64 and arm64: `a0-launcher-<version>-macos-<arch>.dmg` and `a0-launcher-<version>-macos-<arch>-update.zip`.
-- Linux x64 and arm64: `a0-launcher-<version>-linux-<arch>.AppImage`.
-- Updater metadata: `metadata-latest-windows.yml`, `metadata-latest-mac.yml`, `metadata-latest-linux.yml`, and `metadata-latest-linux-arm64.yml`.
-- Renderer content: `content.json`, built from the same tag.
+- Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). A migration branch push runs checks without publishing. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
+- Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
+- Verify the six native build receipts, architecture, worker runtime, licenses, checksums and sizes. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
+- Confirm the eight platform files below, four compatibility indexes and one `content.json` from the same tag. The public release should have 13 required assets. Squirrel, NuGet, Windows x86, DEB and RPM remain outside this release path.
 
-Public versions use two segments when the patch is zero, such as `1.8`; Electron packages and updater comparisons use `1.8.0`. Squirrel/NuGet, Windows x86, and Linux DEB/RPM are outside the current release path. The expected release has 13 required assets; blockmaps are optional.
+| Platform | Public files for each of `x64` and `arm64` |
+| --- | --- |
+| Windows | `a0-launcher-<version>-windows-<arch>.exe` |
+| macOS | `a0-launcher-<version>-macos-<arch>.dmg` and `a0-launcher-<version>-macos-<arch>-update.zip` |
+| Linux | `a0-launcher-<version>-linux-<arch>.AppImage` |
 
-## Windows Runtime Matrix
+Check the URLs, sizes and SHA-512 values in `metadata-latest-windows.yml`, `metadata-latest-mac.yml`, `metadata-latest-linux.yml` and `metadata-latest-linux-arm64.yml` for older clients. Rune builds use the GitHub asset SHA-256 digests. After publication, set `RELEASE_TAG` to the published tag and read back the fork's assets.
 
-Use separate Launcher test state so saved Instances, credentials, and runtime preferences remain intact. Test a real independent Ubuntu WSL2 Engine with Desktop stopped; stopping Desktop alone does not establish a no-Desktop setup test. To exercise that setup path on a machine with Desktop installed, hide only Desktop installation discovery in the test harness and retain real WSL installation, Docker API calls, IPC, and renderer behavior.
+```bash
+gh release view "${RELEASE_TAG:?Set RELEASE_TAG first}" --repo TerminallyLazy/a0-launcher \
+  --json tagName,assets --jq '{tagName, assets: [.assets[] | {name, size, digest}]}'
+```
+
+## Content and updates
+
+Use disposable OS accounts and test releases in a controlled repository. A separate Launcher profile alone still shares system services.
+
+- Confirm the build metadata selects the intended fork. Development uses local `app/`. Normal packaged startup ignores local overrides and accepts verified dashboard content only for its own tag. Test same-tag refresh, offline cache reuse and bundled fallback, including with old `dev-local` metadata present.
+- Verify **Continue**, **Download**, cancellation and the native confirmation dialog. Check that missing or incorrect digests block installation. Confirm an accepted update stops active gateways, attempts CLI maintenance and still proceeds on a CLI update failure.
+- On macOS, record ad hoc signing, Developer ID validation and notarization separately. Verify a replaceable signed app accepts a matching-team update ZIP and rejects a mismatched signature. Test manual DMG installation for an ad hoc build.
+- On Linux, test GTK and WebKitGTK under X11 and XWayland. Run the mounted AppImage as well as extracted `AppRun`. Verify replacement and restart for a writable, eligible AppImage and manual handoff for an extracted build.
+- On Windows, test the interactive NSIS installer on each native CPU with WebView2. Confirm version fields, direct launch, shortcuts, shutdown of the installed app and worker, and installer handoff from an update.
+- Reinstall, upgrade through an actual legacy uninstaller and uninstall under a disposable Windows profile. Verify upgrades preserve both profile names. Ordinary uninstall removes `%APPDATA%\a0-launcher` and the product-named folder only when the latter contains `docker_manager/state.json`. Test interrupted installation and conflicting profiles. Keep both copies if restoration from `a0-launcher-installer-backup` or `Agent Zero Launcher-installer-backup` fails.
+
+## Instances, credentials and CLI
+
+- Verify local and remote first-run paths, Version discovery, image download progress, retained Instances, Storage volumes, refresh and workspace retention. Use disposable fixtures for deletion checks.
+- Open a local and a remote Instance. Reopen to focus the existing tab, reload, reorder, detach, reattach and close. Check the page stays live while moving and that closing its window ends Host access without stopping the Instance.
+- Confirm legacy encrypted records survive unrelated edits. Test **Re-enter credentials**, **Configure → Re-enter**, removal, unavailable system storage and a changed remote origin. Confirm manual login never prompts to capture a password.
+- Exercise trusted HTTPS, an opted-in unknown issuer for health only, wrong-host and expired certificates. Confirm the webview and authenticated connections still enforce certificate trust.
+- Verify normal startup CLI maintenance and the transition from **Install A0 CLI** to **Open A0 CLI**. Check working-folder selection and cancellation for local and saved remote targets. Test gateway disconnect, A0 Tag and platform permissions with authorized fixtures.
+
+## Windows runtime matrix
+
+Use separate Launcher state and a real independent Ubuntu WSL2 Engine. Stopping Docker Desktop leaves it installed. If the test harness masks Desktop installation discovery, record that limitation and retain real WSL setup, Docker API calls, native messaging and rendering.
 
 | Host state | Expected result |
 | --- | --- |
-| Docker Desktop running; two named-pipe aliases | One runtime choice, identified by the shared daemon ID. |
-| Desktop installed but stopped; only Docker's private WSL distro | Offer Start Docker Desktop. Do not prepare a bridge or helper in the private distro. |
-| Desktop absent; WSL unavailable | Offer local runtime Setup with Windows approval/restart guidance. Remote Instances remain available. |
-| Desktop absent; WSL2 has no ordinary distro | Install Ubuntu, prepare its independent Engine, and remember the resulting endpoint. |
-| Desktop absent; ordinary WSL2 distro has no Engine | Install the Engine in that distro; do not confuse a Desktop-integrated client with an independent Engine. |
-| Independent WSL Engine running; Desktop stopped | Reuse WSL and offer installed Desktop as a separate stopped choice. |
-| Desktop and independent WSL Engine both reachable | Group aliases by daemon ID and offer the two distinct runtimes. |
-| Preferred runtime unavailable | Use the reachable fallback without deleting the preference; return to the preferred endpoint when it becomes reachable. |
-| No reachable runtime | Keep Versions browsable and remote setup usable; gate only local execution. |
+| Docker Desktop running with two named-pipe aliases | Show one runtime for the shared daemon ID. |
+| Desktop installed but stopped with only Docker's private WSL distro | Offer Start Docker Desktop. Keep the private distro out of independent setup. |
+| Desktop absent and WSL unavailable | Offer local Setup with approval and restart guidance. Keep remote Instances available. |
+| Desktop absent and WSL2 has no ordinary distro | Install Ubuntu, prepare its independent Engine and remember the endpoint. |
+| Desktop absent and an ordinary WSL2 distro has no Engine | Install the Engine there. Distinguish a Desktop-integrated client from an independent Engine. |
+| Independent WSL Engine running with Desktop stopped | Reuse WSL and offer Desktop as a separate stopped choice. |
+| Desktop and independent WSL Engine both reachable | Group aliases by daemon ID and offer two distinct runtimes. |
+| Preferred runtime unavailable | Use a reachable fallback and return to the saved preference when it recovers. |
+| No reachable runtime | Keep Versions and remote setup usable. Gate only local execution. |
 
-Also check WSL host-directory mounts, a container start/restart/stop, Launcher restart/bridge cleanup, and first-run completion. A completed user must not receive automatic onboarding when a runtime later stops.
+Check WSL host-directory mounts, container start, restart and stop, Launcher restart, bridge cleanup and first-run completion. Completed users should see Runtime Setup recovery if a runtime later stops.
 
-## Windows Installer and Updater
+## Historical Windows verification on 2026-10-13
 
-- Build both architectures with the current electron-builder toolchain; inspect the embedded executable and runtime DLLs.
-- Merge and stage updater metadata through the release scripts. Check both architecture URLs, SHA-512 hashes, and file sizes against the installers.
-- On a disposable Windows profile, install, reinstall/update, and uninstall. Updates preserve Launcher state; ordinary uninstall removes Launcher-owned user data. Do not use a real user's settings as an uninstall fixture.
-- Upgrade through an actual legacy release too: its old uninstaller runs during installation. The installer preserves settings in the sibling `a0-launcher-installer-backup` directory until restoration succeeds. If installation stops with a restore conflict, retain both directories and recover the saved settings before retrying.
-- Verify direct launch after installation, shortcut creation, running-app shutdown, and the updater's download/install flow.
-- Run the ARM64 executable on native Windows ARM64 before claiming runtime validation for that architecture. An ARM64 build on an x64 host verifies packaging only.
-
-## Instance Surfaces and CLI
-
-- Local Open UI opens an attached tab; opening the same Instance focuses it.
-- Verify reload, reorder, detach, reattach, and closing a detached window without stopping the Instance.
-- Repeat the tab checks on macOS before release.
-- Each relevant Instance menu offers Install A0 CLI while missing and Open A0 CLI once installed. There is no global CLI dock.
-- Verify local and saved remote CLI launches, working-folder selection, and cancellation. Remote targets remain shell-resolved by saved Instance ID.
-
-## Local Content
-
-`npm start` uses local repository content. Packaged startup uses release content unless a local-content override is explicitly supplied. For an explicit Linux development launch:
-
-```bash
-A0_LAUNCHER_LOCAL_REPO=/home/eclypso/a0/a0-launcher npm start
-```
-
-Legacy `dev-local` cache metadata must not block release updates.
-
-## Windows Verification: 2026-10-13
+These observations predate the Rune migration. Repeat the checks above on the native build before claiming equivalent Windows coverage.
 
 Host: Windows 10 x64 build 19045, WSL 2.2.4. Docker Desktop was retained. All Launcher test profiles and host-folder fixtures were separate from the user's saved settings.
 

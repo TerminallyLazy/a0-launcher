@@ -4,221 +4,86 @@
 <img src="docs/res/launcher-installation.png" alt="Agent Zero Launcher downloading Agent Zero with the installation walkthrough" width="100%" />
 </p>
 
-Agent Zero Launcher is an Electron desktop app for installing, running, switching, inspecting, and opening Dockerized Agent Zero instances without making Docker the first thing a user has to understand.
+Use Agent Zero Launcher to run Agent Zero locally or connect to an existing server. Choose **Add remote Instance** to open a URL without installing Docker. For a local Instance, choose a Version, download it, then create the Instance and select **Open UI**.
 
-It is intentionally small at the shell boundary: renderer code expresses user intent, the Electron shell owns privileged IPC, and the Docker manager owns image, container, release, storage-volume, and remote-instance orchestration.
+**The Rune migration is in development on `TerminallyLazy/a0-launcher`.** This branch starts from v1.11 and has no published Rune release. The screenshot above shows the earlier installation walkthrough.
 
-## What It Does
+## Try the desktop app from source
 
-- Detects Docker Desktop or Docker Engine availability.
-- Lists Agent Zero backend releases and local Docker images.
-- Manages Agent Zero Versions and Instances: downloads, updates, activates, starts, stops, and switches.
-- Keeps retained instances available for rollback.
-- Shows local containers, saved remote instances, and storage volumes.
-- Opens Agent Zero UIs from the instance where they belong.
-- Installs and maintains the official A0 CLI, with per-Instance actions to open it or run installation/update explicitly.
-- Offers opt-in, tab-leased Host access for local files, browser, and computer control without making CLI installation part of Instance setup.
+Use [Node.js 24](https://nodejs.org/en/download) with npm and [rustup](https://rustup.rs/). The repository selects Rust via [rust-toolchain.toml](rust-toolchain.toml). Install the [platform prerequisites](docs/running-ui.md#platform-prerequisites) first, especially GTK 3 and WebKitGTK 4.1 on Linux.
 
-## Tab Shortcuts
-
-- **Ctrl+1..9** (Windows/Linux) or **Cmd+1..9** (macOS): select that tab position, counting Launcher as tab 1.
-- **Ctrl+Tab** / **Ctrl+Shift+Tab**: select the next / previous tab, wrapping at either end.
-- **F5**: reload the active Instance.
-
-Tab switching follows the current order in the main window and excludes detached Instances.
-
-Tabs use the Instance's favicon by default. Colour/Icon offers Favicon alongside the custom icons, including Globe; your saved custom choice takes precedence. Use **Upload image** to choose your own image or SVG, then **Save** to keep it as the Instance icon. The Launcher saves a copy, so you can move the source file. The first colour option, **Custom**, opens a colour picker alongside the presets.
-
-## Runtime Model
-
-The launcher has two layers:
-
-1. **Shell** (`shell/`)
-   - Electron main process, preload bridge, secure windows, and IPC.
-   - Downloads release content from GitHub Releases when local content is not requested.
-   - Owns privileged Docker and terminal-launch behavior through `shell/docker_manager/` and `shell/docker_adapter/`.
-
-2. **Renderer content** (`app/`)
-   - Static HTML, CSS, ES modules, local Agent Zero UI assets, and `<x-component>` includes.
-   - Bundled into `content.json` by GitHub Actions for release content updates.
-   - Served by the shell through the `a0app://` protocol so `fetch()`, ES module imports, and relative URLs work like they would on a local web server.
-
-Packaged and normal non-local runs load `content.json` from the latest configured GitHub Release and cache it under Electron `userData`. Local UI work should opt into local content explicitly.
-
-Packaged runs also use `electron-updater` metadata from the latest launcher GitHub Release. When a newer executable exists, the startup screen can offer an `Update` button that downloads the updater payload, then restarts to install it once the payload is ready. `Continue` opens the launcher without updating.
-
-## Requirements
-
-- Node.js 20+
-- npm 9+
-- Docker Desktop, Docker Engine, Colima, or rootless Docker for Docker Manager features
-
-Runtime setup and repair notes are in [docs/runtime-troubleshooting.md](docs/runtime-troubleshooting.md).
-
-## Quick Start
+Start with the isolated smoke test from the repository root. On macOS with rustup and the Xcode Command Line Tools, [the bootstrap script](docs/running-ui.md#macos-shortcut) can handle Node setup and testing in one step with `./scripts/bootstrap-macos.sh smoke`. For manual setup on any platform, use these commands.
 
 ```bash
-npm install
+npm ci --omit=optional --ignore-scripts
+npm run test:smoke
+```
+
+This builds the native app, opens a synthetic Instance in a temporary profile, detaches and reattaches the tab, then quits. It skips Docker, your saved credentials, Launcher updates and A0 CLI maintenance. It needs a display. See [Running the UI](docs/running-ui.md) for Linux virtual display instructions and packaged tests.
+
+**Normal startup uses your existing Launcher profile and checks the official A0 CLI in the background.** It can install a missing or incompatible CLI or update an older one. Use `./scripts/bootstrap-macos.sh dev` with the macOS shortcut or open the local `app/` files with the standard start command.
+
+```bash
 npm start
 ```
 
-Plain `npm start` exercises the release-content path. That means it may show the latest downloaded `content.json`, not your edited local `app/` files.
+## Working with Instances
 
-For local UI development, run:
+- **Local Instances** use a Docker-compatible runtime such as Docker Desktop, Docker Engine, Colima or rootless Docker. Browse Versions even when the runtime is stopped. See [Runtime troubleshooting](docs/runtime-troubleshooting.md) for setup and repair.
+- **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. Removing an Instance leaves its persistent workspace in place. Review **Storage volumes** separately before deleting data.
+- **Host access** lets an Instance use selected files, commands, Browser or Computer Use through the A0 CLI. Review the folder and permissions before saving. Fresh local defaults enable file reads, writes, commands and Computer Use. Browser is opt-in. New remote Instances start with Host access off.
+- **Open UI** focuses an existing tab or opens a new one. Drag tabs to reorder them or drag outside the strip to detach. Closing the tab or detached window ends its Host access connection and leaves the Instance running. Returning to Launcher keeps the connection open.
 
-```bash
-A0_LAUNCHER_LOCAL_REPO=. npm start
-```
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+1 through Ctrl+9, or Cmd+1 through Cmd+9 on macOS | Select an attached tab by position. Launcher is first. |
+| Ctrl+Tab or Ctrl+Shift+Tab | Cycle forward or backward through attached tabs. |
+| F5 | Reload the active Instance, including in a detached window. |
 
-You can also use the current working directory when it contains `app/index.html` and `package.json`:
+Tabs use the Instance favicon by default. In **Colour/Icon**, choose **Favicon**, a preset such as **Globe**, or **Upload image**. **Save** keeps a copy of your image or SVG. **Custom** opens the colour picker.
 
-```bash
-A0_LAUNCHER_USE_LOCAL_CONTENT=1 npm start
-```
+## Switching from the Electron version
 
-Content-source precedence:
+The native [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup, dialogs and system integration. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the existing web dashboard and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. A private Node.js 24 worker runs Docker Manager and A0 CLI operations. Packaged builds include that worker and its runtime. There is no Electron dependency.
 
-1. `A0_LAUNCHER_LOCAL_REPO=<path>`
-2. `A0_LAUNCHER_USE_LOCAL_CONTENT=1`
-3. GitHub Release `content.json`
+- **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.
+- **Remote HTTPS** uses the system webview's certificate checks. The optional unknown-issuer exception applies only to the selected Instance's health check. A healthy status alone cannot establish that sign-in will work.
+- **Launcher updates** come from the repository selected when packaging, normally this fork. Development runs use local content and skip Launcher release checks. Agent Zero Versions and A0 CLI updates have separate sources.
 
-To test release content from a fork or another repository:
+See the [integration FAQ](docs/faq-integration.md) for profile locations, credential storage, permissions and how updates work.
 
-```bash
-A0_LAUNCHER_GITHUB_REPO="owner/a0-launcher" npm start
-```
+## Develop and package
 
-## Docker Manager Development
-
-Useful backend overrides:
-
-```bash
-A0_BACKEND_GITHUB_REPO="owner/agent-zero" npm start
-A0_BACKEND_IMAGE_REPO="namespace/agent-zero" npm start
-```
-
-The default backend image is `agent0ai/agent-zero`, and the default backend release metadata repository is `agent0ai/agent-zero`.
-
-Launcher checks the official A0 CLI in the background at startup, installing it when missing or incompatible and updating it when a newer release is available. This does not enable Host access: a gateway runs only for an Instance whose Host access setting was explicitly enabled while its Launcher tab or detached window is open. Each local and saved remote Instance menu shows `Install A0 CLI` while the system CLI is missing, then replaces it with `Open A0 CLI`. A0 CLI v2.5 is the first release carrying the Launcher gateway contract. Launcher 1.4 uses the `computer_use_setup_v1` capability introduced in A0 CLI 2.6 to stage macOS Accessibility and Screen Recording setup after Computer Use is enabled. Saved permission choices remain on when runtime setup needs attention; subsequent launches preflight silently instead of reopening system prompts.
-
-## Validation
-
-There is no default `npm test` contract yet. For quick validation, use:
+Install the [Rune CLI](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) for the development loop, checks and packaging. Use the same revision as [.rune-pin.json](.rune-pin.json) and [Cargo.toml](Cargo.toml). The setup below works from the repository root in Bash or PowerShell.
 
 ```bash
-node --check shell/main.js
-node --check shell/preload.js
-node --check shell/docker_manager/index.js
-node --check app/docker_manager.js
-git diff --check
+cargo install --locked --git https://github.com/anomalyco/rune --rev 2788ea8382d6891764d1df7f7755a65fdccd9c4a rune-cli
+rune --version
+rune pins check
+npm run check
 ```
 
-For visible UI changes, run local content and inspect the affected screen:
+Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the project and lockfile. It does not check which CLI your shell found.
 
-```bash
-A0_LAUNCHER_LOCAL_REPO=. npm start
-```
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Run the Rune development loop with normal startup behavior. |
+| `npm test` | Run JavaScript tests for the dashboard, worker and packaging. |
+| `npm run test:native` | Run locked Cargo tests. |
+| `npm run desktop:dir` | Build an unpacked app with the private worker. |
+| `npm run desktop:dist` | Build an installer or disk image for the host OS and CPU. |
 
-## Build Executables
+Use native x64 or arm64 tools and the official Node.js 24 distribution with its npm and license files. Output goes to `dist/desktop/<platform>/<arch>/`. See [build instructions](docs/running-ui.md#build-a-local-package) for AppImage, NSIS and macOS signing requirements. [Release checks](docs/release-todos.md) cover the six targets and published filenames.
 
-```bash
-npm install --prefix packaging
-npm run desktop:dist
-npm run desktop:dist:mac
-npm run desktop:dist:win
-npm run desktop:dist:linux
-```
+## Source guide
 
-Platform-specific examples:
+- [src/](src/) contains the native Rune host and Wry webviews.
+- [app/](app/) contains the dashboard and shared [A0 UI components](app/a0ui/).
+- [shell/](shell/) contains the worker, [Docker Manager](shell/docker_manager/) and [Docker adapter](shell/docker_adapter/).
+- [scripts/](scripts/), [packaging/](packaging/) and [workflows](.github/workflows/) cover local checks, build metadata and releases.
 
-```bash
-npm run desktop:dist:mac -- --arch arm64
-npm run desktop:dist:mac -- --arch x64
-npm run desktop:dist:win -- --arch arm64
-npm run desktop:dist:win -- --arch x64
-npm run desktop:dist:linux -- --arch arm64
-npm run desktop:dist:linux -- --arch x64
-```
-
-Release artifacts are:
-
-- macOS x64/arm64 DMG and updater ZIP
-- Windows x64/arm64 NSIS setup EXE
-- Linux x64/arm64 AppImage
-- `electron-updater` metadata files
-- `content.json`
-
-Linux DEB/RPM and Windows Squirrel/NuGet artifacts are intentionally not published in the updater-capable release path unless the product decision changes.
-
-Packaged updater debugging follows the Space Agent flow. Open DevTools in a packaged launcher and use:
-
-```js
-space.checkForUpdates()
-space.debugReinstall('v0.4')
-space.installUpdate()
-```
-
-`debugReinstall(version)` stages and downloads the requested release metadata, including downgrades. After it finishes, click `Restart` on the startup screen or run `space.installUpdate()`.
-
-## macOS Signing
-
-For local or fork builds, unsigned macOS artifacts are usually enough:
-
-```bash
-SKIP_SIGNING=1 npm run desktop:dist:mac
-```
-
-Release-grade macOS signing and notarization in GitHub Actions require:
-
-- `MACOS_CERT_P12`
-- `MACOS_CERT_PASSPHRASE`
-- `APPLE_ID`
-- `APPLE_PASSWORD`
-- `APPLE_TEAM_ID`
-
-When Apple credentials are absent, the workflow still builds unsigned macOS artifacts.
-
-## Release Process
-
-GitHub Actions owns the release path:
-
-1. Create or move a `v*` tag intentionally.
-2. Push the tag. `build.yml` builds updater-capable executable artifacts, stages canonical release asset names, creates or updates the GitHub Release, and uploads installers plus updater metadata.
-3. `bundle-content.yml` checks out the tag, bundles `app/` into `content.json`, and uploads it to the release.
-
-Two-segment tags such as `v1.11` are the public release shape. Executable builds normalize them to full semver versions such as `1.11.0` only where packaging or updater tooling requires it, while public asset names keep `1.11`.
-
-After publishing, verify release assets with:
-
-```bash
-gh release view <tag> --repo agent0ai/a0-launcher --json assets \
-  --jq '[.assets[].name]'
-```
-
-## Repository Layout
-
-```text
-a0-launcher/
-├── .github/workflows/       # Release executable and content bundle workflows
-├── app/                     # Static renderer source content
-│   ├── a0ui/                # Portable Agent Zero UI primitives and vendor assets
-│   ├── components/          # Docker Manager component views
-│   ├── docker_manager.css   # Launcher UI styles
-│   ├── docker_manager.js    # Renderer state coordinator and action facade
-│   └── index.html           # Renderer entrypoint
-├── docs/                    # Supplemental user-facing docs and release notes
-├── packaging/               # electron-builder release and updater metadata tooling
-├── scripts/                 # Build metadata and bootstrap helpers
-├── shell/                   # Electron shell, preload, content loading, IPC
-│   ├── docker_adapter/      # Docker and registry abstraction layer
-│   └── docker_manager/      # Agent Zero image, instance, release, and volume logic
-├── AGENTS.md                # Repo-wide coding-agent contract
-├── forge.config.js          # Electron Forge makers and packaging config
-└── package.json
-```
-
-Coding agents should read `AGENTS.md` first. Each subtree may also have its own `AGENTS.md` with closer implementation contracts.
+Coding agents should read [AGENTS.md](AGENTS.md) and the guidance in each affected directory.
 
 ## License
 
-MIT
+[MIT](LICENSE)

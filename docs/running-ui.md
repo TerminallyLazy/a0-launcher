@@ -1,130 +1,114 @@
-# Running the UI (Agent Zero Launcher)
+# Running Agent Zero Launcher
 
-## Architecture overview
+Run commands from the repository root. The smoke test opens real windows with synthetic data. A normal launch uses your saved settings and can install or update the official A0 CLI.
 
-The launcher is structured as two layers with a clean separation boundary:
+## Platform prerequisites
 
-```text
-┌──────────────────────────────────────────────────────┐
-│  Shell  (Electron main process)                      │
-│  shell/main.js · shell/preload.js                    │
-│  ┌────────────────────┐  ┌─────────────────────────┐ │
-│  │ docker_adapter/    │  │ docker_manager/          │ │
-│  │ Low-level Docker   │  │ Feature orchestration    │ │
-│  │ (dockerode)        │  │ (state, operations, IPC) │ │
-│  └────────────────────┘  └─────────────────────────┘ │
-│  a0app:// protocol handler                           │
-└──────────────┬───────────────────────────────────────┘
-               │ IPC (docker-manager:*)
-┌──────────────▼───────────────────────────────────────┐
-│  Content  (app/)  — served via a0app://              │
-│  ┌─────────────┐  ┌───────────────────────────────┐  │
-│  │ a0ui/       │  │ components/docker-manager/    │  │
-│  │ A0 UI Core  │  │ Section folders with co-      │  │
-│  │ (vanilla)   │  │ located HTML + JS per section │  │
-│  └─────────────┘  └───────────────────────────────┘  │
-│  docker_manager.js  (thin orchestrator + store)      │
-│  docker_manager.css (A0-token-based layout styles)   │
-│  index.html         (page shell + x-component refs)  │
-└──────────────────────────────────────────────────────┘
-```
+For source builds use [rustup](https://rustup.rs/) and [Node.js 24 with npm](https://nodejs.org/en/download). Rustup reads [rust-toolchain.toml](../rust-toolchain.toml) in the checkout. Packaged apps include the Node runtime. Local Instances need a [Docker-compatible runtime](runtime-troubleshooting.md). Remote Instances and the smoke test work without one.
 
-### Shell layer (`shell/`)
+- **macOS** supplies WKWebView. Install the Xcode Command Line Tools with `xcode-select --install` if needed.
+- **Windows** requires the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Build with Visual Studio C++ Build Tools, the Windows SDK and the native MSVC Rust toolchain.
+- **Linux** needs GTK 3, WebKitGTK 4.1 and an X11 display. On a Wayland desktop enable XWayland. The app uses [Wry child webviews](https://docs.rs/wry/0.58.2/wry/#child-webviews) and selects X11 for both GTK and Rune.
 
-The Electron main process. It handles window management, content downloading from GitHub Releases, the `a0app://` custom protocol, and all Docker operations via IPC.
+### Ubuntu 24.04
 
-### Content layer (`app/`)
-
-Static HTML/CSS/JS served to Electron via the `a0app://` protocol so that `fetch()`, `new URL()`, and ES module imports work naturally. No bundler required.
-
-### Custom protocol (`a0app://`)
-
-Instead of loading content via `file://` (which breaks `fetch()` and relative URL resolution), the shell registers `a0app://content/...` that maps to the content directory on disk. This lets the vanilla A0 component loader work without modifications.
-
-### A0 UI Core (`app/a0ui/`)
-
-Vanilla copies of the Agent Zero WebUI framework:
-
-- `app/a0ui/index.css` -- main theme (local `@font-face` instead of Google Fonts CDN)
-- `app/a0ui/css/` -- `buttons.css`, `modals.css`
-- `app/a0ui/js/` -- `initFw.js`, `components.js`, `modals.js`, `AlpineStore.js`, `initializer.js`, `confirmClick.js`, `device.js`, `shortcuts.js`, `sleep.js`
-- `app/a0ui/vendor/` -- Alpine.js, Ace editor, Material Symbols (local fonts: Rubik, Roboto Mono)
-
-These are intended to become a **git submodule** shared with the main Agent Zero project. The only wanted deviation is local font bundling.
-
-### Launcher-specific files
-
-- `app/docker_manager.js` -- thin orchestrator (Alpine store init, IPC refresh, event bus)
-- `app/docker_manager.css` -- layout styles using A0 CSS tokens
-- `app/components/docker-manager/` -- co-located section folders (each with `index.html` + JS controller)
-
-### Docker backend
-
-- `shell/docker_adapter/` -- low-level Docker client (dockerode wrapper, abstract `DockerInterface`, registry client, log processor)
-- `shell/docker_manager/` -- feature/business layer (state aggregation, operations, retention, releases, volumes, IPC-facing orchestration)
-
-## Prerequisites
-
-- Node.js 20+
-- npm 9+
-
-## Run in development
+Install the runtime libraries on the machine where the AppImage will run. The AppImage relies on the host for these libraries even when extracted.
 
 ```bash
-npm install
-A0_LAUNCHER_LOCAL_REPO=/home/eclypso/a0/a0-launcher npm start
+sudo apt-get update
+sudo apt-get install libwebkit2gtk-4.1-0 libgtk-3-0t64 libxkbcommon0 \
+  libxkbcommon-x11-0 libwayland-client0 libxcb1 libvulkan1 mesa-vulkan-drivers
 ```
 
-This loads `app/index.html` directly from the working tree and is the right path for UI iteration.
+For a Wayland desktop without XWayland, install `xwayland` and enable it in the desktop session. The [A0 CLI](https://github.com/agent0ai/a0-connector#install) uses Wayland portals for optional host Computer Use. Opening Launcher on X11 alone does not verify that feature. Saved passwords need an unlocked Secret Service provider on the session bus, such as GNOME Keyring.
 
-### Release content smoke test
+Source builds and the virtual display test need these additional packages.
 
-Plain `npm start` exercises the GitHub Release content path. It checks the configured repository's latest release, downloads `content.json` when the remote bundle is newer, and serves the unpacked cache from Electron `userData`.
+```bash
+sudo apt-get install build-essential pkg-config git libgtk-3-dev \
+  libwebkit2gtk-4.1-dev libxkbcommon-dev libwayland-dev \
+  dbus-daemon xvfb xauth desktop-file-utils squashfs-tools
+```
+
+### macOS shortcut
+
+With rustup, Cargo and the developer tools available, run `./scripts/bootstrap-macos.sh smoke`. The [bootstrap script](../scripts/bootstrap-macos.sh) checks for a suitable Node 24 distribution, downloads and verifies Node 24.24.0 if needed, then runs `npm ci` and the smoke test. Downloaded tools stay in `target/bootstrap/`.
+
+Use `./scripts/bootstrap-macos.sh dev` for a normal `npm start` launch. Use `./scripts/bootstrap-macos.sh build` for an ad hoc signed local package. The build installs the pinned Rune CLI in the same directory if needed.
+
+## Test without using your profile
+
+```bash
+npm ci --omit=optional --ignore-scripts
+npm run test:smoke
+```
+
+The test starts an ephemeral loopback server and opens the dashboard in a temporary Launcher profile. It checks that **Rune fixture** opens, keeps one document across selection, detach and reattach, reaches a usable size and has no Launcher API. The windows close automatically. Look for `[smoke] Instance kept its document and had no Launcher API` and exit code zero.
+
+This test skips Docker, real credentials, CLI maintenance and release downloads. To test an unpacked build, pass its actual executable as the sole argument, for example `npm run test:smoke -- "/path/to/Agent Zero Launcher.app/Contents/MacOS/a0-launcher"`.
+
+On Linux without a desktop, use the [CI virtual display settings](../.github/actions/smoke-desktop/action.yml).
+
+```bash
+GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+  dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' npm run test:smoke
+```
+
+## Run interactively
 
 ```bash
 npm start
 ```
 
-If you need to force a fresh release-content download on Linux:
+This runs the locked Rust binary and loads `app/` locally. To work with another trusted copy of the interface, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. The directory must contain `app/index.html` and `package.json`. Development falls back to the current directory and then the source tree. `A0_LAUNCHER_USE_LOCAL_CONTENT=1` is redundant in a normal development checkout.
+
+For a separate settings directory, set `A0_LAUNCHER_DATA_DIR` to an absolute path. This Bash command creates a temporary directory for the new profile.
 
 ```bash
-rm -rf /home/eclypso/.config/a0-launcher/app_content \
-  /home/eclypso/.config/a0-launcher/content_meta.json
+profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" npm start
 ```
 
-Do not seed cache metadata with future-dated timestamps. Local development should use `A0_LAUNCHER_LOCAL_REPO` or `A0_LAUNCHER_USE_LOCAL_CONTENT=1`.
+This changes only the Launcher profile. It still uses the computer's Docker endpoints, A0 CLI and credential store. The directory remains after exit. Use the smoke test above for an isolated check.
 
-## UI smoke tests
+Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the worker or web assets. For tests without a window, use `npm test` and `npm run test:native`.
 
-Validate the docker manager end-to-end from the main page:
+## Build a local package
 
-- Docker onboarding (detected vs missing + download CTA)
-- Image listing (detected local images)
-- Container listing (state, name, image ref)
-- Volume listing + remove + prune
-- Counts summary
-- Refresh button
-- Open UI / Homepage buttons
-- Progress panel (during install/update operations)
+Use an official Node.js 24 distribution with npm and its top-level `LICENSE` file. The Node binary, Rust host and requested target must match the machine's OS and CPU. Check `node -p "process.arch"`, `rustc -vV` and `rune --version`. Complete [Rune CLI setup](../README.md#develop-and-package) before building.
 
-## IPC namespace
+```bash
+npm run desktop:dir
+npm run desktop:dist
+```
 
-All docker manager IPC channels use the `docker-manager:` prefix:
+Choose the first command for a runnable directory or the second for distribution files. Both write to `dist/desktop/<platform>/<arch>/`. The packaging scripts stage the worker, production modules, dashboard and licenses. Running `rune bundle` alone skips that preparation.
 
-- `docker-manager:getState`, `docker-manager:refresh`
-- `docker-manager:getInventory`, `docker-manager:install`, `docker-manager:startActive`, `docker-manager:stopActive`
-- `docker-manager:removeVolume`, `docker-manager:pruneVolumes`, `docker-manager:installDocker`
-- `docker-manager:openUi`, `docker-manager:openHomepage`
-- `docker-manager:state` (push event), `docker-manager:progress` (push event)
+| Distribution | Additional tools |
+| --- | --- |
+| Linux AppImage | Set `APPIMAGETOOL` and `APPIMAGE_RUNTIME_FILE` to the native appimagetool and type-2 runtime paths. The [build workflow](../.github/workflows/build.yml) includes pinned downloads and checksums for both CPUs. |
+| Windows setup EXE | Install NSIS 3.13. Set `MAKENSIS` to the compiler path if installed elsewhere. |
+| macOS DMG and update ZIP | Local builds use ad hoc signatures by default. For Developer ID signing set `APPLE_SIGN_IDENTITY`. For notarization also set `APPLE_NOTARY_PROFILE` to a configured notarytool profile. |
 
-The preload bridge exposes these as `window.dockerManagerAPI`.
+The platform scripts are `desktop:dist:linux`, `desktop:dist:win` and `desktop:dist:mac`. To inspect a plan for another target without compiling, run `npm run desktop:dist:linux -- --dry-run --arch x64`. Only a native run can validate that build.
 
-## Notes on CSP
+### Diagnose Linux startup
 
-The CSP in `app/index.html` allows:
+- **If no window appears**, check `echo "$DISPLAY"` in the graphical session. An empty value usually means there is no X11 or XWayland display available. For a build host, try the virtual display test above.
+- **If libraries are missing**, run `pkg-config --modversion gtk+-3.0 webkit2gtk-4.1` and `rune doctor` on the build host. The [Rune Linux guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md#linux-system-packages) explains which libraries load at runtime.
+- **If the AppImage fails to mount**, check the CPU architecture and executable bit. See the [AppImage FUSE guide](https://docs.appimage.org/user-guide/troubleshooting/fuse.html) for Ubuntu's `libfuse2t64` package. To check a trusted local build without mounting it, run the following from the checkout in Bash with a display.
 
-- `'unsafe-eval'` -- required by Alpine's expression evaluator
-- `blob:` in `script-src` -- used by the component loader for inline module execution
-- `a0app:` -- the custom protocol scheme
+```bash
+images=("$PWD/dist/desktop/linux/$(node -p 'process.arch')"/*.AppImage)
+(
+  set -eu
+  test "${#images[@]}" -eq 1
+  test -x "${images[0]}"
+  scratch="$(mktemp -d)"
+  trap 'rm -rf -- "$scratch"' EXIT
+  (cd "$scratch" && "${images[0]}" --appimage-extract >/dev/null)
+  ldd "$scratch/squashfs-root/usr/bin/a0-launcher"
+  npm run test:smoke -- "$scratch/squashfs-root/AppRun"
+)
+```
 
-If a component renders but Alpine content does not appear, CSP is the first thing to check.
+Look for missing dependencies in `ldd` output. A successful extracted test covers the bundled app and worker. Verify FUSE mounting and in-place updates separately.

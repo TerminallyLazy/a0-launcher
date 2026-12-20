@@ -10,9 +10,9 @@ These docs explain the product and workflows. Durable implementation contracts b
 
 This scope owns:
 
-- `running-ui.md`: notes for running and validating the launcher UI.
+- `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging and Linux diagnostics.
 - `res/launcher-installation.png`: installation screenshot displayed below the root README title.
-- `faq-integration.md`: integration-oriented FAQ and user guidance.
+- `faq-integration.md` covers the Rune migration, profiles, passwords, trust, Host access, updates and the relationship to Agent Zero.
 - `runtime-troubleshooting.md`: user-facing runtime detection and repair notes for Docker-compatible endpoints, Docker contexts, and setup fallback paths.
 - `release-todos.md`: current artifact, Windows runtime matrix, installer/updater, Instance-surface, and CLI release checks, with dated verification results. Keep observed verification limits explicit, especially simulated host absence and ARM64 packaging versus native execution.
 
@@ -22,6 +22,9 @@ This scope owns:
 - Do not let docs drift into a second implementation contract. If a detail is needed for agents changing code, put it in the closest owning `AGENTS.md` and link or summarize publicly here only when useful.
 - Keep commands Linux-friendly by default.
 - Update docs when setup, release, local run, or troubleshooting workflows change.
+- Keep README setup aligned with the Rune revision in `.rune-pin.json`, root npm scripts and CI. Verify the CLI version separately from project pins. Distinguish the native Rune host, Wry webviews and bundled Node worker.
+- Put the isolated `npm run test:smoke` before normal startup. Explain that an absolute profile override changes Launcher state only. Normal launches can maintain the system A0 CLI and use real Docker endpoints.
+- Document credential re-entry and the health-only certificate option against the current UI. Separate fork release checks from backend and CLI sources. Keep historical Windows evidence clearly dated and scoped to its original build.
 - Keep product terms aligned with the app: `Instances`, `Storage volumes`, and `Open UI`.
 
 ## Work Guidance
@@ -32,7 +35,7 @@ This scope owns:
 
 ## Verification
 
-For docs-only changes, run:
+For docs-only changes, check relative links and command names against the checkout and run
 
 ```bash
 git diff --check

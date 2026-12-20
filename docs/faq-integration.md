@@ -1,88 +1,64 @@
-# FAQ: Agent Zero Launcher Integration
+# Agent Zero Launcher FAQ
 
-## What is Agent Zero Launcher?
+## Do I need Docker?
 
-A lightweight Electron desktop shell that manages Agent Zero instances via Docker and displays a UI downloaded from GitHub Releases.
+Only to run a local Instance. To connect to a running Agent Zero server, add its URL as a remote Instance and choose **Open UI**. You can also browse Versions while the local runtime is unavailable. See [Runtime troubleshooting](runtime-troubleshooting.md) for local setup.
 
-## What is "Agent Zero Core"?
+Agent Zero Core runs the agent, tools and scheduler. Each Instance serves its own WebUI, including chat and speech. Launcher manages the Instances and opens their pages in tabs or detached windows.
 
-The actual agent/backend system (capabilities, tools, runtime). It is the "engine", not the launcher UI shell.
+## Where are my settings and workspaces?
 
-## How do Agent Zero Launcher and Agent Zero relate?
+The Rune build looks for the previous Launcher's profile in the same configuration directory.
 
-- **Agent Zero Core**: the agent runtime + backend logic.
-- **Agent Zero WebUI**: the web interface that talks to the backend.
-- **Agent Zero Launcher**: an Electron desktop wrapper that manages Docker instances and loads UI content.
+| Platform | Default profile |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/a0-launcher` or `~/.config/a0-launcher` |
+| macOS | `~/Library/Application Support/a0-launcher` |
+| Windows | `%APPDATA%\a0-launcher` |
 
-The launcher uses the same UI framework as Agent Zero (styles, component loader, Alpine stores, modals) so the two projects share a common look and feel.
+An older profile named `Agent Zero Launcher` can also be reused. If both folders contain `docker_manager/state.json`, the `a0-launcher` profile wins. Launcher uses the selected directory in place. Close the old app before opening the same profile in the new one. For a separate profile, see [Running the UI](running-ui.md#run-interactively).
 
-## What did we port from Agent Zero?
+Local workspaces usually live under `~/agent-zero` or in named Docker volumes. Use **Backup** and **Restore** for the data mounted at `/a0/usr`. A profile copy alone does not include these workspaces or the operating system's saved passwords.
 
-We ported the **UI component infrastructure** (the "frontend framework layer"):
+## Why is automatic sign-in paused?
 
-- Shared styling system (CSS custom properties, spacing, buttons, modal chrome)
-- Component loader (`<x-component>` tag system via `components.js`)
-- Modal stack with backdrop + z-index stacking (`modals.js`)
-- Alpine store helper (`AlpineStore.js`)
-- Custom Alpine directives (`x-destroy`, `x-create`, `x-every-second`, etc.)
-- Key vendor libraries: Alpine.js, Ace editor, Material Symbols (local fonts)
+The new build cannot read passwords encrypted by Electron. It leaves those encrypted values in place by default, including when you rename an Instance. To restore automatic sign-in, open the Instance menu, choose **Re-enter credentials**, enter the username and password, and select **Save**. For a remote Instance you can also use **Configure → Re-enter**.
 
-We did **not** port product-specific features like chat, speech, scheduler, or settings.
+Saving replaces the old record for that Instance. New passwords use [Rune's system credential store](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-shell/src/credentials.rs) through macOS Keychain, Windows Credential Manager or Linux Secret Service. If saving fails, unlock the system store and try again.
 
-## How does the custom protocol work?
+You can still sign in by hand. Launcher no longer intercepts manual login submissions or offers to save them afterward. Choose **Save credentials** in the Instance menu if you want automatic sign-in. Use HTTPS for remote servers. Launcher only sends saved credentials over HTTPS or to loopback addresses. If you change the server's scheme, hostname or port, save credentials again for the new address.
 
-The Electron shell registers an `a0app://` protocol that serves content from disk. This makes `fetch()`, `new URL()`, and ES module imports work naturally, exactly like a real web server. The vanilla Agent Zero `components.js` works without any modifications.
+## Why is a remote Instance online when Open UI fails?
 
-The custom protocol lives in `shell/main.js` (the Electron host layer). It is NOT part of the A0 UI core.
+The health check and the embedded page make separate connections. Under **Configure → Health check certificate**, you can explicitly allow a self-signed or private certificate for that Instance's credential-free health check. Only an unknown issuer is allowed. The certificate must still match the address and be within its validity dates.
 
-## What is the "A0 UI Core" and can it be reused?
+**Open UI** uses the platform webview's certificate checks. Automatic sign-in and the Host access gateway also keep their own TLS checks. The health setting changes none of those checks. Use a certificate and complete chain trusted by the clients that connect to the server.
 
-The A0 UI Core lives in `app/a0ui/` and mirrors Agent Zero's `webui/` layout:
+## What gets installed on startup?
 
-- `app/a0ui/js/` -- framework JS (vanilla copies from Agent Zero v0.9.8)
-- `app/a0ui/css/` -- framework CSS (buttons, modals)
-- `app/a0ui/vendor/` -- Alpine, Ace, Google icons + local fonts
-- `app/a0ui/index.css` -- theme
+During normal startup Launcher checks the official A0 CLI, installs it if missing or incompatible, and updates it when a newer release is available. The Instance menu changes from **Install A0 CLI** to **Open A0 CLI**. The separate Rune CLI is a development tool. Packaged apps do not need it.
 
-These are intended to become a **git submodule** shared between the launcher and the main Agent Zero project. The only wanted deviation is local `@font-face` rules instead of the Google Fonts CDN import.
+Installing the A0 CLI grants no Host access. Review the folder and permissions for each Instance before opening its UI. Only an enabled Instance with an open tab or detached window can use the outbound gateway. Closing it or choosing **Disconnect** ends the connection. New remote Instances require an explicit switch-on and folder choice. A0 Tag is off by default and uses the selected open Instance's existing connection.
 
-## What stays in the launcher only (not in the core)?
+The Launcher gateway first appeared in [A0 CLI 2.5](https://github.com/agent0ai/a0-connector/releases/tag/v2.5). Computer Use setup requires the separate capability introduced in [2.6](https://github.com/agent0ai/a0-connector/releases/tag/v2.6). Launcher checks what the installed CLI supports. On macOS you may need to grant Accessibility and Screen Recording access for the new executable. Use **Set up browser** to repair Browser support if requested.
 
-- `shell/` -- Electron main process, custom protocol, Docker management
-  - `shell/docker_adapter/` -- low-level Docker client (dockerode wrapper)
-  - `shell/docker_manager/` -- feature/business orchestration (state, operations, volumes, releases)
-- `app/docker_manager.js` / `app/docker_manager.css` -- Docker manager UI orchestrator + styles
-- `app/components/docker-manager/` -- launcher-owned UI sections (co-located HTML + JS per section)
+## Where do updates come from?
 
-## What about CSP (Content Security Policy)?
+Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the fork has no compatible release, the app can use its bundled dashboard.
 
-Alpine requires `unsafe-eval` to evaluate expressions. The component loader executes inline module scripts via Blob URLs, which requires `blob:` in `script-src`. These are narrowly scoped to what the framework needs.
+- **Dashboard content** can refresh from a verified `content.json` only if the release tag matches the installed version. Launcher keeps a cache under `rune-content/` in the profile, keyed by repository and tag. If the network is unavailable it tries the cache, then the bundled files.
+- **Executable updates** are offered separately. Choose **Continue** to open the current version, or **Download** to fetch an update. Review the source repository and confirm before installation. Launcher checks the file size and GitHub SHA-256 digest. A matching digest alone does not identify a signing publisher.
+- **Agent Zero Versions** use `agent0ai/agent-zero` on GitHub and Docker Hub by default. The A0 CLI follows its own release channel.
 
-## How do we validate the integration?
+For a fork build, `npm run desktop:dist` records the first valid source from `A0_LAUNCHER_GITHUB_REPO`, `GITHUB_REPOSITORY`, Git's `origin` and the default fork. Check the build log before distributing. A normal packaged launch ignores runtime overrides for the Launcher repository and local dashboard. Development runs load local content and skip Launcher release checks. To test other backend sources, set `A0_BACKEND_GITHUB_REPO` or `A0_BACKEND_IMAGE_REPO` before launch.
 
-Use the docker manager page and run the operational flows:
+## How does the desktop integration work?
 
-- Docker onboarding (detection + download CTA)
-- Image listing
-- Container listing
-- Volume management (list, remove, prune)
-- Refresh / Open UI / Homepage buttons
-- Progress observation during install/update
+[Rune's migration guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/ELECTRON.md) describes its desktop APIs. Launcher combines a native window with existing web content and a private worker.
 
-This validates the shared A0 UI framework under real launcher behavior.
+- [Rune](../src/) owns the event loop, startup screen, windows, shortcuts, dialogs and system services. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard and Instance pages in separate platform webviews.
+- [The dashboard](../app/) reuses [A0 UI Core](../app/a0ui/) styles, local fonts, Alpine stores, modals, the `<x-component>` loader and Ace editor. The native [asset handler](../src/content.rs) serves trusted files via `a0app://content/`. On Windows, WebView2 represents this as `http://a0app.content/`. No local HTTP server is needed to serve the dashboard.
+- [The worker](../shell/main.js) communicates with the native host over private pipes. [Docker Manager](../shell/docker_manager/) handles Instances, releases and Storage volumes. The [Docker adapter](../shell/docker_adapter/) handles Docker and registry calls.
+- The main dashboard and detached header use `window.dockerManagerAPI` through a [limited bridge](../shell/preload.js). The detached header can act only on its own Instance for tab-specific actions. Agent Zero pages get no Launcher API or Node access.
 
-## Naming conventions
-
-- Alpine stores: `*-store.js` (e.g. `docker-manager-store.js`)
-- Component folders: each section gets its own folder with `index.html` + co-located JS controller
-- Custom CSS goes in a `<style>` tag at the bottom of component HTML, not in separate CSS files
-- IPC channels: `docker-manager:*` prefix
-- Preload API: `window.dockerManagerAPI`
-- App actions: `window.dockerManagerActions`
-
-## What is next?
-
-- Extract the A0 UI Core (`app/a0ui/`) into a git submodule shared with the main Agent Zero project
-- Implement auto-install Docker Desktop flow (Windows/macOS installer download; Linux docs redirect)
-- Add finer-grained Docker operations to UI sections as needed
-- Port additional components from Agent Zero as needed
+If a component frame renders without its content, check the policy in [app/index.html](../app/index.html). Alpine uses `unsafe-eval` for expressions and the component loader uses `blob:` for modules. For setup and validation see [Running the UI](running-ui.md). For the pinned tooling see the [Rune CLI guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) and [CLI source](https://github.com/anomalyco/rune/tree/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/src).
