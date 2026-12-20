@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::sync::OwnedMutexGuard;
 
+pub(super) use instances::pause_remote_access;
 pub use instances::{
     normalize_instance_color, normalize_instance_favicon, normalize_instance_icon,
 };
@@ -267,11 +268,9 @@ impl Service {
             "readStoragePreferences" => {
                 return Ok(normalize_storage_preferences(&state["storagePreferences"]));
             }
-            "writeStoragePreferences" => replace(
-                state,
-                "storagePreferences",
-                normalize_storage_preferences(input),
-            ),
+            "writeStoragePreferences" => {
+                replace(state, "storagePreferences", preferences::storage(input)?)
+            }
             "readInstanceDefaults" => {
                 return Ok(preferences::instance_defaults(&state["instanceDefaults"]));
             }

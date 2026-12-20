@@ -70,21 +70,6 @@ impl Service {
         ) {
             self.require_idle()?;
         }
-        if matches!(action, "setStoragePreferences" | "setSettings") {
-            let storage = if action == "setSettings" {
-                &body["storagePreferences"]
-            } else {
-                body
-            };
-            let root = text(&storage["hostRoot"]);
-            ensure!(
-                !root.contains(char::is_control) && root.chars().count() <= 512,
-                error(
-                    "INVALID_STORAGE_PREFERENCES",
-                    "Choose a valid workspace folder with a shorter path."
-                )
-            );
-        }
         let (field, method, input) = match action {
             "setRetentionPolicy" => {
                 let count = &body["keepCount"];
@@ -187,6 +172,8 @@ impl Service {
         let mut saved = self.store("writeRemoteInstance", json!([input])).await?;
         let id = text(&saved["id"]).to_owned();
         let changed = previous.is_object() && previous["url"] != saved["url"];
+        let origin_changed =
+            changed && !super::auth::same(text(&previous["url"]), text(&saved["url"]));
         if changed {
             self.close_instance("remote", &id);
         }
@@ -204,6 +191,9 @@ impl Service {
         }
         self.patch_cached(|state| {
             state["onboarding"] = "complete".into();
+            if origin_changed {
+                store::pause_remote_access(state, &id);
+            }
             if let Some(list) = state["remoteInstances"].as_array_mut() {
                 if let Some(item) = list.iter_mut().find(|r| r["id"] == id) {
                     *item = saved.clone();

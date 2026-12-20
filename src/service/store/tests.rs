@@ -329,3 +329,99 @@ async fn legacy_blobs_survive_unrelated_edits_and_failed_new_saves() -> Result<(
     assert_eq!(profile["remoteInstanceCredentials"]["test"], record);
     Ok(())
 }
+
+#[tokio::test]
+async fn invalid_workspace_does_not_discard_other_edits() -> Result<()> {
+    let root = tempdir()?;
+    let s = Service::fixture(root.path());
+    let before = s
+        .settings_action(
+            "setStoragePreferences",
+            &json!({"hostRoot":"~/プロジェクト"}),
+        )
+        .await?;
+    let invalid = json!({"mode":"named_volume","hostRoot":"x".repeat(513)});
+    let settings = s
+        .settings_action(
+            "setSettings",
+            &json!({
+                "instanceDefaults":{"models":{"Main":{"model":"custom"}}},
+                "storagePreferences":invalid
+            }),
+        )
+        .await?;
+    assert_eq!(settings["saved"]["storagePreferences"], false);
+    assert_eq!(settings["storagePreferences"], before);
+    let saved = Service::fixture(root.path())
+        .store("readProfile", json!([]))
+        .await?;
+    assert_eq!(
+        saved["instanceDefaults"]["models"]["Main"]["model"],
+        "custom"
+    );
+    assert_eq!(saved["storagePreferences"], before);
+    assert_eq!(
+        code(
+            &s.settings_action("setStoragePreferences", &invalid)
+                .await
+                .unwrap_err()
+        ),
+        "INVALID_STORAGE_PREFERENCES"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_grants_follow_origins_and_removed_ids_cannot_be_edited() -> Result<()> {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let root = tempdir()?;
+            let s = Service::fixture(root.path());
+            let first = s
+                .settings_action(
+                    "addRemoteInstance",
+                    &json!({"url":"https://old.test/a","allowUntrustedCertificate":true}),
+                )
+                .await?;
+            let id = text(&first["id"]);
+            let key = format!("remote:{id}");
+            s.store("writeInstanceHostAccess", json!(["remote", id, {
+        "configured":true,"masterEnabled":true,"folder":"/fixture","scopes":{"files":true}
+    }])).await?;
+            let profile = s.store("readProfile", json!([])).await?;
+            *s.cached.borrow_mut() = profile;
+            for (url, enabled) in [
+                ("https://old.test:443/b", true),
+                ("https://old.test:8443/b", false),
+            ] {
+                s.settings_action("updateRemoteInstance", &json!({"id":id,"url":url}))
+                    .await?;
+                let saved = Service::fixture(root.path())
+                    .store("readProfile", json!([]))
+                    .await?;
+                assert_eq!(
+                    saved["remoteInstances"][0]["allowUntrustedCertificate"] == true,
+                    enabled
+                );
+                let host = &saved["hostAccess"]["instances"][&key];
+                assert_eq!(host["configured"], enabled);
+                assert_eq!(host["masterEnabled"], enabled);
+                assert_eq!(host["folder"], "/fixture");
+                assert_eq!(s.cached.borrow()["hostAccess"]["instances"][&key], *host);
+            }
+            s.settings_action("deleteRemoteInstance", &json!({"id":id}))
+                .await?;
+            for action in ["updateRemoteInstance", "clearRemoteInstanceCredentials"] {
+                assert_eq!(
+                    code(
+                        &s.settings_action(action, &json!({"id":id}))
+                            .await
+                            .unwrap_err()
+                    ),
+                    "INSTANCE_NOT_FOUND"
+                );
+            }
+            Ok(())
+        })
+        .await
+}

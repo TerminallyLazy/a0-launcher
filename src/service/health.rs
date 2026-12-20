@@ -3,6 +3,7 @@
 //! keyed by the saved target as well as the Instance ID.
 mod identity;
 mod readiness;
+pub(super) use readiness::mapped_url;
 #[cfg(test)]
 mod tests;
 mod tls;

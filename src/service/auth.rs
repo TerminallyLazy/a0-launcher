@@ -29,6 +29,36 @@ pub(super) fn same(origin: &str, address: &str) -> bool {
         .zip(http(address))
         .is_some_and(|(a, b)| a.origin() == b.origin())
 }
+
+fn same_engine(before: &Value, after: &Value) -> bool {
+    fn daemon(env: &Value) -> Option<&str> {
+        env["runtimeCandidates"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["isSelected"] == true)?["daemonId"]
+            .as_str()
+    }
+    before["dockerHost"] == after["dockerHost"]
+        && before["selectedRuntimeEndpointId"] == after["selectedRuntimeEndpointId"]
+        && daemon(before) == daemon(after)
+}
+
+// A port can be reused while an old tab, CLI probe or keychain prompt
+// is open. Verify the immutable Docker ID as well as the live UI mapping.
+pub(super) fn verify_local(inspect: &Value, id: &str, address: &str) -> Result<()> {
+    ensure!(
+        super::container_id(id).is_ok()
+            && inspect["Id"] == id
+            && inspect["State"]["Running"] == true
+            && super::health::mapped_url(inspect).is_some_and(|mapped| same(&mapped, address)),
+        error(
+            "INSTANCE_CHANGED",
+            "This Instance stopped or its address changed. Open it again."
+        )
+    );
+    Ok(())
+}
+
 fn eligible(target: &Value) -> Option<(&str, &str, Url)> {
     let kind = text(&target["kind"]);
     let url = http(text(&target["url"]))?;
@@ -57,12 +87,7 @@ impl Service {
             .as_array()
             .and_then(|items| items.iter().find(|item| item["id"] == id))
             .cloned()
-            .ok_or_else(|| {
-                error(
-                    "INVALID_REMOTE_INSTANCE",
-                    "The remote Instance was not found.",
-                )
-            })
+            .ok_or_else(|| error("INSTANCE_NOT_FOUND", "The remote Instance was not found."))
     }
 
     pub(super) async fn instance_credentials(&self, target: &Value) -> Result<Value> {
@@ -97,6 +122,28 @@ impl Service {
                     "This Instance URL changed. Open the Instance again.",
                 ));
             }
+        } else {
+            // Host access also needs proof of ownership when the Instance
+            // accepts anonymous connections. Inspect only this container.
+            let inspect = tokio::time::timeout(Duration::from_secs(2), async {
+                let engine = self.engine().await?;
+                let inspect = engine.call("inspectContainer", json!([id])).await?;
+                // An endpoint refresh can replace the cached engine while
+                // this GET is in flight. Discard results from the old daemon.
+                let current = self.engine().await?;
+                ensure!(same_engine(engine.environment(), current.environment()));
+                Ok(inspect)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                error(
+                    "INSTANCE_UNAVAILABLE",
+                    "Could not verify the local Instance. Refresh and try again.",
+                )
+            })?;
+            verify_local(&inspect, id, url.as_str())?;
         }
         Ok(credentials)
     }
@@ -165,6 +212,43 @@ async fn login_cookies(url: &Url, user: &str, secret: &str, version: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runtime_change_invalidates_an_inflight_local_lookup() {
+        let original = json!({"dockerHost":"unix:///example.sock","selectedRuntimeEndpointId":"selected",
+            "runtimeCandidates":[{"isSelected":true,"daemonId":"a"}]});
+        let mut changed = original.clone();
+        assert!(same_engine(&original, &changed));
+        changed["runtimeCandidates"][0]["daemonId"] = "b".into();
+        assert!(!same_engine(&original, &changed));
+        changed = original.clone();
+        changed["dockerHost"] = "unix:///other.sock".into();
+        assert!(!same_engine(&original, &changed));
+    }
+
+    #[test]
+    fn only_a_running_container_owns_the_same_ui_origin() {
+        let id = "a".repeat(64);
+        let mut data = json!({"Id":id,"State":{"Running":true},
+            "NetworkSettings":{"Ports":{"80/tcp":[{"HostPort":"8880"}],"22/tcp":[{"HostPort":"55022"}]}}});
+        let address = "http://127.0.0.1:8880/";
+        verify_local(&data, &id, "http://127.0.0.1:8880/login?next=/").unwrap();
+        assert!(verify_local(&data, &id[..12], address).is_err());
+        assert!(verify_local(&data, &id, "http://127.0.0.1:55022/").is_err());
+        data["State"]["Running"] = false.into();
+        assert!(verify_local(&data, &id, address).is_err());
+        data["State"]["Running"] = true.into();
+        data["NetworkSettings"]["Ports"]["80/tcp"][0]["HostPort"] = "8881".into();
+        assert!(verify_local(&data, &id, address).is_err());
+        data["NetworkSettings"]["Ports"]["80/tcp"][0]["HostPort"] = "8880".into();
+        data["NetworkSettings"]["Ports"]["80/tcp"][0]["HostIp"] = "192.0.2.1".into();
+        assert!(verify_local(&data, &id, address).is_err());
+        data["NetworkSettings"]["Ports"]["80/tcp"][0]["HostIp"] = "127.0.0.1".into();
+        verify_local(&data, &id, address).unwrap();
+        data["Id"] = "b".repeat(64).into();
+        assert!(verify_local(&data, &id, address).is_err());
+    }
+
     #[test]
     fn credentials_never_follow_a_redirect_or_change_of_origin() {
         let url = http("https://demo.invalid/login").unwrap();

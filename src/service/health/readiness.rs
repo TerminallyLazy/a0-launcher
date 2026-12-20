@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 const ATTEMPT: Duration = Duration::from_secs(2);
 
-fn mapped_url(inspect: &Value) -> Option<String> {
+pub(in crate::service) fn mapped_url(inspect: &Value) -> Option<String> {
     const ORDER: [u16; 8] = [80, 7860, 3000, 8080, 5000, 9000, 9001, 9002];
     let ports = inspect["NetworkSettings"]["Ports"].as_object()?;
     let mut candidates = Vec::new();
@@ -20,6 +20,14 @@ fn mapped_url(inspect: &Value) -> Option<String> {
             continue;
         };
         for binding in mapped.as_array().into_iter().flatten() {
+            // The generated origin always uses IPv4 loopback. A mapping
+            // bound only to another interface cannot claim this address.
+            if !matches!(
+                binding["HostIp"].as_str(),
+                None | Some("" | "0.0.0.0" | "127.0.0.1")
+            ) {
+                continue;
+            }
             let field = &binding["HostPort"];
             let Some(host) = field
                 .as_str()

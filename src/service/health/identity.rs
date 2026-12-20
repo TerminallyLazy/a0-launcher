@@ -108,17 +108,21 @@ impl Service {
             })
             .collect();
         let mut pending = stream::iter(candidates.into_iter().map(|(i, id)| async move {
-            let result = engine
-                .call(
+            // A branch badge is optional. Archive streaming itself has no
+            // deadline because backups may be arbitrarily large.
+            let result = tokio::time::timeout(
+                super::TIMEOUT,
+                engine.call(
                     "readContainerTextFile",
                     json!([id,"/a0/.git/HEAD",{"maxBytes":256}]),
-                )
-                .await;
+                ),
+            )
+            .await;
             (i, result)
         }))
         .buffer_unordered(8);
         while let Some((i, result)) = pending.next().await {
-            if let Ok(data) = result
+            if let Ok(Ok(data)) = result
                 && let Some(name) = git_head(text(&data))
             {
                 rows[i]["runtimeBranch"] = name.into();

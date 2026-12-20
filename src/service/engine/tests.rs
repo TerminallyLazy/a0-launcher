@@ -314,7 +314,13 @@ async fn missing_paths_and_streamed_container_copy() {
             &archive,
         )
         .await;
-        let (_, uploaded) = reply(&server, "PUT /containers/b/archive?path=%2Fa0", 200, b"").await;
+        let (_, uploaded) = reply(
+            &server,
+            "PUT /containers/b/archive?path=%2Fa0&noOverwriteDirNonDir=true",
+            200,
+            b"",
+        )
+        .await;
         assert_eq!(uploaded, archive);
     };
     let run = async {
@@ -402,7 +408,13 @@ async fn only_a_missing_source_is_optional_when_copying_workspace_data() {
         let source = "GET /containers/a/archive?path=%2Fa0%2Fusr";
         reply(&server, source, 404, b"").await;
         reply(&server, source, 200, b"workspace").await;
-        reply(&server, "PUT /containers/b/archive?path=%2Fa0", 404, b"").await;
+        reply(
+            &server,
+            "PUT /containers/b/archive?path=%2Fa0&noOverwriteDirNonDir=true",
+            404,
+            b"",
+        )
+        .await;
     };
     let run = async {
         assert_eq!(request().await.unwrap(), json!({"copied":false}));

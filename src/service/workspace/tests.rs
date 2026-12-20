@@ -138,3 +138,26 @@ fn repository_mount_yields_to_specific_mount_and_custom_bind_survives() {
     assert_eq!(custom["Labels"][MODE], CUSTOM);
     assert_eq!(custom["HostConfig"]["Binds"][0], "/custom:/a0/usr:rw");
 }
+
+#[tokio::test]
+async fn an_empty_repository_can_be_cloned_without_creating_its_usr_folder() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("usr");
+    let target = dir.path().join("new");
+    assert_eq!(clone_root(target.clone(), &source).await.unwrap(), target);
+    assert_eq!(
+        clone_root(source.join("clone"), &source).await.unwrap(),
+        dir.path()
+    );
+    assert!(!source.exists());
+    assert!(
+        clone_root(target.clone(), &dir.path().join("absent/usr"))
+            .await
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("dangling", &source).unwrap();
+        assert!(clone_root(target, &source).await.is_err());
+    }
+}

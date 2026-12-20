@@ -123,14 +123,25 @@ async fn docker_archive_round_trip_preserves_core_metadata_and_only_usr_files() 
         json!(["/a0/usr/**"])
     );
     let uploads = async {
-        let (_, directory) = reply(&server, "PUT /containers/b/archive?path=%2Fa0", 200, b"").await;
+        let (_, directory) = reply(
+            &server,
+            "PUT /containers/b/archive?path=%2Fa0&noOverwriteDirNonDir=true",
+            200,
+            b"",
+        )
+        .await;
         let mut archive = tar::Archive::new(directory.as_slice());
         let dir = archive.entries().unwrap().next().unwrap().unwrap();
         assert_eq!(dir.path().unwrap().to_str(), Some("usr"));
         assert!(dir.header().entry_type().is_dir());
-        reply(&server, "PUT /containers/b/archive?path=%2Fa0", 200, b"")
-            .await
-            .1
+        reply(
+            &server,
+            "PUT /containers/b/archive?path=%2Fa0&noOverwriteDirNonDir=true",
+            200,
+            b"",
+        )
+        .await
+        .1
     };
     let (restored, tar) = tokio::join!(
         restore(&engine, "b", File::open(path).unwrap(), root.path(), &op),

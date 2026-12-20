@@ -217,7 +217,17 @@ impl Service {
 
     pub(super) async fn drain_operations(&self) {
         self.jobs.close();
-        let _ = tokio::time::timeout(Duration::from_secs(6), self.jobs.wait()).await;
+        let op = self.current_operation();
+        let grace = if op["status"] == "running"
+            && matches!(
+                text(&op["type"]),
+                "migrate_workspace" | "rollback" | "update" | "activate"
+            ) {
+            super::ROLLBACK_GRACE
+        } else {
+            Duration::from_secs(6)
+        };
+        let _ = tokio::time::timeout(grace, self.jobs.wait()).await;
     }
     pub(super) fn require_idle(&self) -> Result<()> {
         ensure!(
@@ -242,12 +252,16 @@ impl Service {
     {
         self.require_idle()?;
         let op = Operation::new(self, false);
-        let data = json!({
+        let migration = kind == "migrate_workspace";
+        let mut data = json!({
             "opId":op.id,"type":kind,"status":"running","startedAt":now(),
-            "targetTag":(!target.is_empty()).then_some(target),
+            "targetTag":(!migration && !target.is_empty()).then_some(target),
             "presentation":if presentation=="toast"{"toast"}else{"modal"},
             "canCancel":false,"indeterminate":false,"phase":null
         });
+        if migration {
+            data["containerId"] = container_id(target)?.into();
+        }
         self.operations.borrow_mut().current = Some(Job {
             data: data.clone(),
             last_sample: None,
@@ -283,6 +297,17 @@ impl Service {
         let (done, tail) = oneshot::channel();
         let previous = {
             let mut ops = self.operations.borrow_mut();
+            ensure!(
+                !ops.current.as_ref().is_some_and(|job| {
+                    job.data["type"] == "migrate_workspace"
+                        && job.data["status"] == "running"
+                        && job.data["containerId"] == id
+                }),
+                error(
+                    "OP_IN_PROGRESS",
+                    "Wait for this Instance's storage migration to finish."
+                )
+            );
             if kind == "stop" {
                 for queued in ops
                     .background
@@ -487,6 +512,27 @@ mod tests {
                 assert!(app.operations.borrow().tails.is_empty());
             })
             .await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn migration_reserves_the_source_before_its_first_await() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = offline(temp.path());
+        LocalSet::new()
+            .run_until(async {
+                app.operation("migrate_workspace", "ab", "", |_, _| async { Ok(()) })
+                    .unwrap();
+                let result =
+                    app.enqueue_instance("stop", "ab", "Stopping", |_, _| async { Ok(()) });
+                assert_eq!(code(&result.unwrap_err()), "OP_IN_PROGRESS");
+                assert!(
+                    app.enqueue_instance("stop", "cd", "Stopping", |_, _| async { Ok(()) })
+                        .is_ok()
+                );
+                app.closing.cancel();
+                app.drain_operations().await;
+            })
+            .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

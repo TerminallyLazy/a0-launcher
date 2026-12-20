@@ -8,9 +8,11 @@ fn by_tag<'a>(images: &'a Value, tag: &str) -> Option<&'a Value> {
     array(images).iter().find(|i| i["tag"] == tag)
 }
 
-fn replaced(images: &Value, old: &str, tag: &str) -> bool {
+fn replaced(images: &Value, old: &str, repo: &str, tag: &str) -> bool {
     !old.is_empty()
-        && by_tag(images, tag).is_some_and(|i| !text(&i["imageId"]).is_empty())
+        && array(images)
+            .iter()
+            .any(|i| i["imageRepo"] == repo && i["tag"] == tag && !text(&i["imageId"]).is_empty())
         && array(images).iter().all(|i| i["imageId"] != old)
 }
 
@@ -50,14 +52,18 @@ impl Service {
         tag: &str,
         op: &Operation,
     ) -> Result<()> {
-        let list = || engine.call("listLocalImages", json!([self.image_repo]));
-        let before = list().await.unwrap_or_default();
+        let before = engine
+            .call("listLocalImages", json!([self.image_repo]))
+            .await
+            .unwrap_or_default();
         let old = by_tag(&before, tag).map_or("", |i| text(&i["imageId"]));
         self.pull_image(engine, &format!("{}:{tag}", self.image_repo), op, "")
             .await?;
         if !old.is_empty()
-            && let Ok(after) = list().await
-            && replaced(&after, old, tag)
+            // Removing by digest can also untag the final reference in a
+            // completely different repository, even without force.
+            && let Ok(after) = engine.call("listLocalImages", json!([])).await
+            && replaced(&after, old, &self.image_repo, tag)
         {
             let _ = engine
                 .call("removeLocalImage", json!([old,{"force":false}]))
@@ -102,14 +108,15 @@ mod tests {
     use super::*;
     #[test]
     fn replacement_cleanup_requires_a_new_digest_and_no_surviving_reference() {
-        let mut items = json!([{"tag":"latest","imageId":"new"}]);
-        assert!(replaced(&items, "old", "latest"));
-        assert!(!replaced(&items, "old", "v1.0"));
-        assert!(!replaced(&items, "new", "latest"));
+        let mut items = json!([{"imageRepo":"a0","tag":"latest","imageId":"new"}]);
+        assert!(!replaced(&items, "old", "other", "latest"));
+        assert!(replaced(&items, "old", "a0", "latest"));
+        assert!(!replaced(&items, "old", "a0", "v1.0"));
+        assert!(!replaced(&items, "new", "a0", "latest"));
         items
             .as_array_mut()
             .unwrap()
-            .push(json!({"tag":"v1.0","imageId":"old"}));
-        assert!(!replaced(&items, "old", "latest"));
+            .push(json!({"imageRepo":"team/archive","tag":"keep","imageId":"old"}));
+        assert!(!replaced(&items, "old", "a0", "latest"));
     }
 }

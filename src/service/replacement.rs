@@ -2,8 +2,10 @@
 //! clones reuse the image and get fresh ports and storage. Only migration may
 //! commit a legacy Instance. Neither path removes the original container.
 use super::{
-    Operation, Service, clone_data, container_id, dashboard::array, engine::Engine, error, now,
-    specs, text, workspace,
+    Operation, Service, clone_data, container_id,
+    dashboard::array,
+    engine::{self, Engine},
+    error, now, specs, text, workspace,
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -197,6 +199,18 @@ fn base_options(inspect: &Value, image: &str, ports: &Value) -> Value {
     out
 }
 
+async fn require_empty(path: &str) -> Result<()> {
+    let unavailable = || {
+        error(
+            "WORKSPACE_FOLDER_UNAVAILABLE",
+            "Choose an empty workspace folder for the replacement.",
+        )
+    };
+    let mut dir = tokio::fs::read_dir(path).await.map_err(|_| unavailable())?;
+    ensure!(matches!(dir.next_entry().await, Ok(None)), unavailable());
+    Ok(())
+}
+
 struct Source<'a> {
     inspect: &'a Value,
     id: &'a str,
@@ -247,6 +261,14 @@ impl Source<'_> {
         if self.migration {
             labels["a0.launcher.migratedFromContainerId"] = self.id.into();
             labels["a0.launcher.migratedAt"] = now().into();
+        }
+        // A clone of a migrated Instance may be the last user of its snapshot.
+        if image.strip_prefix("a0-launcher-clone:").is_some_and(|tag| {
+            !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        }) {
             labels["a0.launcher.cloneImageRef"] = image.into();
         }
         let mut mappings = vec![];
@@ -303,12 +325,18 @@ impl Source<'_> {
         out["name"] = name.clone().into();
         out["Labels"] = self.labels(image, &ports, &display);
         let preferences = app.store("readStoragePreferences", json!([])).await?;
+        // A saved exact folder can already belong to another Instance. Only
+        // an explicit empty destination can be used as the workspace itself.
+        let mut storage = storage.clone();
+        if !self.migration || text(&storage["hostRoot"]).trim().is_empty() {
+            storage["hostPathMode"] = "per_instance".into();
+        }
         let source_path = if self.migration {
             None
         } else {
             workspace::host_path(self.inspect)
         };
-        let workspace = app
+        let mut workspace = app
             .resolve_storage(&json!({"preferences":preferences,"override":storage,
             "instanceName":display,"containerName":name,"sourcePath":source_path}))
             .await?;
@@ -319,8 +347,156 @@ impl Source<'_> {
                 "Choose persistent storage to migrate this Instance."
             )
         );
+        if workspace["hostPathMode"] == "exact" {
+            require_empty(text(&workspace["hostPath"])).await?;
+        }
+        if workspace["mount"]["Type"] == "volume" {
+            // Docker otherwise seeds /a0/usr from the image before we copy
+            // the selected files, including anything excluded by the user.
+            workspace["mount"]["VolumeOptions"]["NoCopy"] = true.into();
+            if !text(&storage["volumeName"]).is_empty() {
+                let existing = engine.call("listVolumes", json!([])).await?;
+                ensure!(
+                    !array(&existing)
+                        .iter()
+                        .any(|v| v["name"] == workspace["volumeName"]),
+                    error(
+                        "WORKSPACE_VOLUME_IN_USE",
+                        "Choose a new volume for the replacement."
+                    )
+                );
+            }
+        }
         workspace::apply(&mut out, &workspace, false, engine)?;
         Ok(out)
+    }
+
+    async fn install(
+        &self,
+        app: &Service,
+        engine: &Engine,
+        opts: &Value,
+        running: bool,
+        op: &Operation,
+    ) -> Result<()> {
+        ensure!(!op.cancel.is_cancelled(), error("OP_CANCELED", "Canceled"));
+        if self.migration {
+            op.progress(json!({"message":"Creating persistent replacement"}));
+        }
+        // Create before interrupting a running source. Docker does not claim
+        // its published ports until start. Capture the live mappings earlier.
+        let record = engine.call("createContainer", json!([opts])).await?;
+        let target = container_id(text(&record["containerId"]))
+            .map_err(|_| error("CREATE_FAILED", "Failed to create container."))?;
+        ensure!(
+            target != self.id,
+            error("CREATE_FAILED", "Unexpected container identity.")
+        );
+        let mut stopped = false;
+        let result = async {
+            ensure!(!op.cancel.is_cancelled(), error("OP_CANCELED", "Canceled"));
+            if self.migration && running {
+                op.progress(json!({"message":"Stopping the original Instance"}));
+                // A lost response can still mean Docker stopped our source.
+                stopped = true;
+                if let Err(e) = engine
+                    .call("stopContainer", json!([self.id,{"t":10}]))
+                    .await
+                {
+                    if engine::status(&e) != Some(304) {
+                        return Err(e);
+                    }
+                    stopped = false;
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = op.cancel.cancelled() => Err(error("OP_CANCELED", "Canceled")),
+                result = self.transfer_and_start(app, engine, opts, target, op) => result,
+            }
+        }
+        .await;
+        if result.is_err() {
+            // Release the replacement's ports before restoring a running source.
+            let cleanup = engine
+                .call("deleteContainer", json!([target,{"force":true}]))
+                .await;
+            if stopped
+                && let Err(e) = engine.call("startContainer", json!([self.id])).await
+                && engine::status(&e) != Some(304)
+            {
+                return Err(error(
+                    "MIGRATION_RECOVERY_FAILED",
+                    "Migration failed and Launcher could not restart the original Instance. Check its ports and start it manually.",
+                ));
+            }
+            if let Err(e) = cleanup
+                && engine::status(&e) != Some(404)
+            {
+                return Err(error(
+                    "REPLACEMENT_CLEANUP_FAILED",
+                    "Launcher could not remove the incomplete Instance. Review your Instances before retrying.",
+                ));
+            }
+        }
+        result
+    }
+
+    async fn transfer_and_start(
+        &self,
+        app: &Service,
+        engine: &Engine,
+        opts: &Value,
+        target: &str,
+        op: &Operation,
+    ) -> Result<()> {
+        if self.migration {
+            // Snapshotting can take time. Check the host destination again
+            // before copying, even when we originally created the folder.
+            if let Some(path) = opts["Labels"]["a0.launcher.storage.hostPath"].as_str() {
+                require_empty(path).await?;
+            }
+            op.progress(json!({"message":"Copying workspace data"}));
+            let copy = engine
+                .call(
+                    "copyContainerPathToContainer",
+                    json!([self.id, workspace::TARGET, target, "/a0"]),
+                )
+                .await?;
+            if copy["copied"] == false {
+                op.progress(json!({"message":"No legacy workspace files found"}));
+            }
+            // A tab's credentials and gateway lease belong to the old id,
+            // even when the replacement inherits its exact loopback URL.
+            app.close_instance("local", self.id);
+            op.progress(json!({"message":"Starting persistent replacement"}));
+        } else {
+            if !self.selected.is_empty() {
+                let message = if self.selected.len() == CATEGORIES.len() {
+                    "Copying /a0/usr data".to_string()
+                } else {
+                    format!("Copying selected /a0/usr data ({})", self.selected.len())
+                };
+                op.progress(json!({"message":message}));
+                clone_data::copy(engine, self.id, target, self.selected, op).await?;
+            }
+            op.progress(json!({"message":"Starting clone"}));
+        }
+        engine.call("startContainer", json!([target])).await?;
+        if self.migration {
+            let url = app
+                .wait_with_progress(engine, target, "Waiting for replacement UI", op)
+                .await?;
+            ensure!(
+                !url.is_empty(),
+                error("UI_NOT_READY", "The replacement UI is not reachable yet.")
+            );
+            op.progress(json!({"workspaceMigration":{
+                "sourceName":self.name,"sourceContainerName":text(&self.inspect["Name"]).trim_start_matches('/'),
+                "replacementName":self.name,"replacementContainerName":opts["name"],"mountTarget":workspace::TARGET}}));
+        }
+        op.progress(json!({"progress":100,"message":if self.migration{"Persisted"}else{"Cloned"}}));
+        Ok(())
     }
 }
 
@@ -333,7 +509,21 @@ impl Service {
         migration: bool,
         op: &Operation,
     ) -> Result<()> {
-        op.progress(json!({"message":if migration{"Preparing migration"}else{"Preparing clone"}}));
+        if migration {
+            op.progress(json!({"message":"Preparing migration"}));
+            ensure!(
+                !array(&self.background_operations())
+                    .iter()
+                    .any(|job| job["containerId"] == id
+                        && matches!(text(&job["status"]), "queued" | "running")),
+                error(
+                    "OP_IN_PROGRESS",
+                    "Wait for this Instance to finish its current operation before migrating."
+                )
+            );
+        } else {
+            op.progress(json!({"message":"Preparing clone"}));
+        }
         let (engine, row) = self.local_target(id).await?;
         let inspect = engine.call("inspectContainer", json!([id])).await?;
         ensure!(
@@ -351,62 +541,58 @@ impl Service {
             selected,
             migration,
         };
-        let mut snapshot = None;
-        let mut created = None;
-        let result=async{
-            let image=if migration{
-                op.progress(json!({"headline":format!("Persisting {name}"),"message":"Snapshotting legacy Instance"}));
-                let image=format!("a0-launcher-clone:clone-{}-{}",&uuid::Uuid::new_v4().simple().to_string()[..12],&id[..id.len().min(12)]);
-                engine.call("commitContainer",json!([id,image,{"pause":true,"comment":"Agent Zero Launcher workspace migration",
-                    "author":"Agent Zero Launcher"}])).await?;
-                snapshot=Some(image);
-                op.progress(json!({"message":"Creating persistent replacement"}));
-                snapshot.as_deref().unwrap_or_default()
-            }else{
-                op.progress(json!({"headline":format!("Cloning {name}"),"message":"Creating clone on open ports"}));
-                source_image(&inspect)?
-            };
-            let opts=source.options(self,&engine,image,storage).await?;
-            let record=engine.call("createContainer",json!([opts])).await?;
-            let target=container_id(text(&record["containerId"])).map_err(|_|error("CREATE_FAILED","Failed to create container."))?;
-            ensure!(target!=id,error("CREATE_FAILED","Unexpected container identity."));
-            created=Some(target.to_string());
-            if migration{
-                op.progress(json!({"message":"Copying workspace data"}));
-                engine.call("copyContainerPathToContainer",json!([id,workspace::TARGET,target,"/a0"])).await?;
-            }else if !selected.is_empty(){
-                op.progress(json!({"message":if selected.len()==CATEGORIES.len(){"Copying /a0/usr data".to_string()}
-                    else{format!("Copying selected /a0/usr data ({})",selected.len())}}));
-                clone_data::copy(&engine,id,target,selected,op).await?;
-            }
-            op.progress(json!({"message":if migration{"Starting persistent replacement"}else{"Starting clone"}}));
-            engine.call("startContainer",json!([target])).await?;
-            if migration{
-                let url=self.wait_with_progress(&engine,target,"Waiting for replacement UI",op).await?;
-                ensure!(!url.is_empty(),error("UI_NOT_READY","The replacement UI is not reachable yet."));
-                op.progress(json!({"workspaceMigration":{"sourceName":name,"sourceContainerName":row["containerName"],
-                    "replacementName":name,"replacementContainerName":opts["name"],"mountTarget":workspace::TARGET}}));
-            }
-            op.progress(json!({"progress":100,"message":if migration{"Persisted"}else{"Cloned"}}));
-            Ok(())
-        }.await;
-        if result.is_err() {
-            if let Some(id) = created {
-                let _ = engine
-                    .call("deleteContainer", json!([id,{"force":true}]))
-                    .await;
-            }
-            if let Some(image) = snapshot {
-                let _ = engine
-                    .call("removeLocalImage", json!([image,{"force":false}]))
-                    .await;
-            }
+        let running = inspect["State"]["Running"]
+            .as_bool()
+            .unwrap_or_else(|| text(&row["state"]).eq_ignore_ascii_case("running"));
+        if migration {
+            ensure!(
+                inspect["HostConfig"]["AutoRemove"] != true,
+                error(
+                    "WORKSPACE_AUTO_REMOVE",
+                    "Stopping this Instance would delete it. Back up its workspace instead."
+                )
+            );
+            ensure!(
+                inspect["State"]["Paused"] != true && inspect["State"]["Restarting"] != true,
+                error(
+                    "INSTANCE_BUSY",
+                    "Resume the Instance or wait for it to finish restarting before migrating."
+                )
+            );
+        }
+        let snapshot = migration.then(|| {
+            format!(
+                "a0-launcher-clone:clone-{}-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12],
+                &id[..id.len().min(12)]
+            )
+        });
+        let image = match &snapshot {
+            Some(image) => image.as_str(),
+            None => source_image(&inspect)?,
+        };
+        let opts = source.options(self, &engine, image, storage).await?;
+        if migration {
+            op.progress(json!({"headline":format!("Persisting {name}"),"message":"Snapshotting legacy Instance"}));
+            engine.call("commitContainer", json!([id,image,{"pause":true,
+                "comment":"Agent Zero Launcher workspace migration","author":"Agent Zero Launcher"}])).await?;
+        } else {
+            op.progress(json!({"headline":format!("Cloning {name}"),"message":"Creating clone on open ports"}));
+        }
+        let result = source.install(self, &engine, &opts, running, op).await;
+        if result.is_err()
+            && let Some(image) = snapshot
+        {
+            let _ = engine
+                .call("removeLocalImage", json!([image,{"force":false}]))
+                .await;
         }
         result
     }
 
     pub(super) fn clone_action(&self, action: &str, body: &Value) -> Result<Value> {
-        let id = container_id(text(&body["containerId"]))?.to_owned();
+        let id = container_id(text(&body["containerId"]))?;
+        let source = id.to_owned();
         let migration = action == "migrateLocalInstanceStorage";
         let selected = if migration {
             CATEGORIES.to_vec()
@@ -419,8 +605,7 @@ impl Service {
                 "hostPathMode":text(&body["hostPathMode"]),"volumeName":text(&body["volumeName"])}),
             )
         } else {
-            // Never let a saved exact host path re-use the source folder.
-            json!({"hostPathMode":"per_instance"})
+            Value::Null
         };
         ensure!(
             storage["mode"] != "ephemeral",
@@ -435,10 +620,10 @@ impl Service {
             } else {
                 "clone_instance"
             },
-            "",
+            if migration { id } else { "" },
             "",
             move |app, op| async move {
-                app.make_replacement(&id, &storage, &selected, migration, &op)
+                app.make_replacement(&source, &storage, &selected, migration, &op)
                     .await
             },
         )
@@ -448,6 +633,149 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::{
+        code,
+        engine::tests::{fixture, reply},
+    };
+
+    #[tokio::test]
+    async fn empty_clone_never_inherits_image_files_or_an_unrelated_cleanup_label() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = Service::fixture(temp.path());
+        let (engine, _server) = fixture().await;
+        let inspect = json!({"Config":{"Image":"a0-launcher-clone:clone-test",
+            "Labels":{"a0.launcher.cloneImageRef":"a0-launcher-clone:stale"}}});
+        let source = Source {
+            inspect: &inspect,
+            id: "aa",
+            name: "test",
+            selected: &[],
+            migration: false,
+        };
+        let image = source_image(&inspect)?;
+        let opts = source
+            .options(&app, &engine, image, &json!({"mode":"named_volume"}))
+            .await?;
+        assert_eq!(
+            opts["HostConfig"]["Mounts"][0]["VolumeOptions"]["NoCopy"],
+            true
+        );
+        assert_eq!(opts["Labels"]["a0.launcher.cloneImageRef"], image);
+        let labels = source.labels("repo:latest", &Value::Null, "test");
+        assert!(labels.get("a0.launcher.cloneImageRef").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_ports_and_skips_occupied_exact_workspaces() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = Service::fixture(temp.path());
+        let (engine, _server) = fixture().await;
+        let root = temp.path().join("workspace");
+        tokio::fs::create_dir(&root).await?;
+        tokio::fs::write(root.join("settings.json"), b"original").await?;
+        let exact = json!({"mode":"host_directory","hostRoot":root,"hostPathMode":"exact"});
+        app.store("writeStoragePreferences", json!([exact])).await?;
+        let inspect = json!({"HostConfig":{"PortBindings":{"80/tcp":[{"HostPort":""}]}},
+            "NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"32769"}]}}});
+        let source = Source {
+            inspect: &inspect,
+            id: "aa",
+            name: "test",
+            selected: CATEGORIES,
+            migration: true,
+        };
+        let image = "a0-launcher-clone:clone-test";
+        let opts = source.options(&app, &engine, image, &Value::Null).await?;
+        assert_eq!(
+            opts["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"],
+            "32769"
+        );
+        assert_eq!(opts["Labels"]["a0.launcher.port.ui"], "32769");
+        let path = std::path::Path::new(text(&opts["HostConfig"]["Mounts"][0]["Source"]));
+        assert_eq!(path, root.join("test").join("usr"));
+        assert!(path.is_dir());
+        let err = source
+            .options(&app, &engine, image, &exact)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err), "WORKSPACE_FOLDER_UNAVAILABLE");
+        assert_eq!(
+            tokio::fs::read(root.join("settings.json")).await?,
+            b"original"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_hands_off_ports_and_restores_running_state_on_failure() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = Service::fixture(temp.path());
+        let source = Source {
+            inspect: &Value::Null,
+            id: "aa",
+            name: "test",
+            selected: CATEGORIES,
+            migration: true,
+        };
+        let opts = json!({"name":"persistent"});
+        for (running, ready) in [(true, false), (false, false), (true, true)] {
+            let (engine, server) = fixture().await;
+            let op = Operation::fixture(&app);
+            let serve = async {
+                reply(
+                    &server,
+                    "POST /containers/create?name=persistent",
+                    201,
+                    br#"{"Id":"bb"}"#,
+                )
+                .await;
+                if running {
+                    reply(&server, "POST /containers/aa/stop?t=10", 204, b"").await;
+                }
+                reply(
+                    &server,
+                    "GET /containers/aa/archive?path=%2Fa0%2Fusr",
+                    404,
+                    b"",
+                )
+                .await;
+                reply(&server, "POST /containers/bb/start", 204, b"").await;
+                if ready {
+                    let port = server.local_addr().unwrap().port();
+                    let inspect =
+                        json!({"NetworkSettings":{"Ports":{"80/tcp":[{"HostPort":port}]}}});
+                    reply(
+                        &server,
+                        "GET /containers/bb/json",
+                        200,
+                        inspect.to_string().as_bytes(),
+                    )
+                    .await;
+                    reply(&server, "GET /", 200, b"").await;
+                } else {
+                    reply(&server, "GET /containers/bb/json", 200, b"{}").await;
+                    reply(&server, "DELETE /containers/bb?force=true", 204, b"").await;
+                    if running {
+                        reply(&server, "POST /containers/aa/start", 204, b"").await;
+                    }
+                }
+            };
+            let install = source.install(&app, &engine, &opts, running, &op);
+            let (_, result) = tokio::join!(serve, install);
+            if ready {
+                result?;
+                assert_eq!(
+                    op.snapshot()["workspaceMigration"]["replacementContainerName"],
+                    "persistent"
+                );
+            } else {
+                assert_eq!(code(&result.unwrap_err()), "UI_NOT_READY");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn selection_respects_empty_and_preserves_category_order() {
         assert_eq!(selection(&Value::Null), CATEGORIES);

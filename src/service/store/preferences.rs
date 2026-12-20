@@ -79,6 +79,17 @@ fn volume_prefix(value: &Value) -> String {
     }
 }
 
+pub(super) fn storage(value: &Value) -> Result<Value> {
+    let root = text(&value["hostRoot"]);
+    if root.contains(char::is_control) || root.chars().count() > 512 {
+        return Err(error(
+            "INVALID_STORAGE_PREFERENCES",
+            "Choose a valid workspace folder with a shorter path.",
+        ));
+    }
+    Ok(normalize_storage_preferences(value))
+}
+
 pub fn normalize_storage_preferences(value: &Value) -> Value {
     // A filesystem path is not a display preference. Dropping non-ASCII
     // characters can point the next Instance at a different workspace.
@@ -202,7 +213,11 @@ pub(super) fn settings(state: &mut Value, value: &Value) -> Value {
     if ports_saved {
         state["portPreferences"] = ports.clone();
     }
-    state["storagePreferences"] = normalize_storage_preferences(&value["storagePreferences"]);
+    let storage = storage(&value["storagePreferences"]);
+    let storage_saved = storage.is_ok();
+    if let Ok(storage) = storage {
+        state["storagePreferences"] = storage;
+    }
     state["instanceDefaults"] = instance_defaults(&value["instanceDefaults"]);
     state["hostAccess"] = merge_host_access(&state["hostAccess"], &value["hostAccess"]);
 
@@ -221,11 +236,11 @@ pub(super) fn settings(state: &mut Value, value: &Value) -> Value {
     };
     json!({
         "portPreferences":ports,
-        "storagePreferences":state["storagePreferences"],
+        "storagePreferences":normalize_storage_preferences(&state["storagePreferences"]),
         "instanceDefaults":state["instanceDefaults"],
         "hostAccess":state["hostAccess"],
         "a0Tag":tag,
-        "saved":{"portPreferences":ports_saved,"storagePreferences":true,
+        "saved":{"portPreferences":ports_saved,"storagePreferences":storage_saved,
                  "instanceDefaults":true,"hostAccess":true,"a0Tag":tag_saved}
     })
 }

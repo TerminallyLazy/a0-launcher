@@ -107,7 +107,7 @@ async fn partial_copy_filters_generated_archives_and_reserved_plugins() {
         .await;
         let (_, upload) = reply(
             &server,
-            "PUT /containers/b/archive?path=%2Fa0%2Fusr",
+            "PUT /containers/b/archive?path=%2Fa0%2Fusr&noOverwriteDirNonDir=true",
             200,
             b"",
         )
@@ -126,7 +126,7 @@ async fn partial_copy_filters_generated_archives_and_reserved_plugins() {
         .await;
         let (_, upload) = reply(
             &server,
-            "PUT /containers/b/archive?path=%2Fa0%2Fusr",
+            "PUT /containers/b/archive?path=%2Fa0%2Fusr&noOverwriteDirNonDir=true",
             200,
             b"",
         )
@@ -137,7 +137,7 @@ async fn partial_copy_filters_generated_archives_and_reserved_plugins() {
         );
         let (_, directory) = reply(
             &server,
-            "PUT /containers/b/archive?path=%2Fa0%2Fusr",
+            "PUT /containers/b/archive?path=%2Fa0%2Fusr&noOverwriteDirNonDir=true",
             200,
             b"",
         )
@@ -172,7 +172,7 @@ async fn partial_copy_filters_generated_archives_and_reserved_plugins() {
         .await;
         let (_, upload) = reply(
             &server,
-            "PUT /containers/b/archive?path=%2Fa0%2Fusr%2Fplugins",
+            "PUT /containers/b/archive?path=%2Fa0%2Fusr%2Fplugins&noOverwriteDirNonDir=true",
             200,
             b"",
         )
@@ -217,7 +217,13 @@ async fn full_copy_and_empty_selection_are_distinct() {
             &tree,
         )
         .await;
-        let (_, upload) = reply(&server, "PUT /containers/b/archive?path=%2Fa0", 200, b"").await;
+        let (_, upload) = reply(
+            &server,
+            "PUT /containers/b/archive?path=%2Fa0&noOverwriteDirNonDir=true",
+            200,
+            b"",
+        )
+        .await;
         assert_eq!(tree, upload);
     };
     let (result, _) = tokio::join!(copy(&engine, "a", "b", CATEGORIES, &op), serve);

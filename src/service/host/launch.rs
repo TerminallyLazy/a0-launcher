@@ -1,7 +1,7 @@
 //! Validate the saved choice and stable tab identity before calling the CLI.
 //! Capability requests deliberately carry no credentials or browser cookies.
 use super::{Lease, Service, error, host_access, identity, text};
-use crate::service::{gateway, public_error, read_bounded, workspace};
+use crate::service::{auth, gateway, public_error, read_bounded, workspace};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
@@ -91,6 +91,7 @@ impl Service {
             let id = text(&tab["containerId"]);
             let (engine, _) = self.local_target(id).await?;
             let inspect = engine.call("inspectContainer", json!([id])).await?;
+            auth::verify_local(&inspect, id, text(&tab["gatewayHost"]))?;
             if let Some(path) = workspace::host_path(&inspect)
                 && directory(&path).await
             {

@@ -131,7 +131,10 @@ impl Engine {
     ) -> Result<()> {
         let request = self
             .request(Method::PUT, &["containers", id, "archive"])?
-            .query(&[("path", container_path(path)?)])
+            .query(&[
+                ("path", container_path(path)?),
+                ("noOverwriteDirNonDir", "true"),
+            ])
             .header(reqwest::header::CONTENT_TYPE, "application/x-tar")
             .body(Body::wrap_stream(ReaderStream::with_capacity(
                 reader,

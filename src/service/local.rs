@@ -90,6 +90,18 @@ impl Service {
             .call("deleteContainer", json!([id,{"force":true}]))
             .await?;
         self.forget_local(id).await;
+        // The cleanup container needs this image even when the deleted
+        // Instance was the last reference to a migration snapshot.
+        let cleanup = if let Some(inspect) = inspect {
+            self.remove_storage(engine, &inspect).await.map_err(|_| {
+                error(
+                    "INSTANCE_DELETED_STORAGE_REMAINS",
+                    "Instance deleted, but its /a0/usr folder could not be removed.",
+                )
+            })
+        } else {
+            Ok(())
+        };
         let image = text(&row["labels"]["a0.launcher.cloneImageRef"]);
         if let Some(tag) = image.strip_prefix("a0-launcher-clone:")
             && !tag.is_empty()
@@ -101,14 +113,26 @@ impl Service {
                 .call("removeLocalImage", json!([image,{"force":false}]))
                 .await;
         }
-        if let Some(inspect) = inspect {
-            self.remove_storage(engine, &inspect).await.map_err(|_| {
-                error(
-                    "INSTANCE_DELETED_STORAGE_REMAINS",
-                    "Instance deleted, but its /a0/usr folder could not be removed.",
-                )
-            })?;
+        cleanup
+    }
+
+    pub(super) fn end_local_session(&self, row: &Value) {
+        self.close_instance("local", text(&row["containerId"]));
+        // Earlier Open UI calls used the active URL as the tab key.
+        if let Some(url) = row["uiUrl"].as_str().filter(|url| !url.is_empty()) {
+            self.close_instance("local", url);
         }
+    }
+
+    pub(super) async fn stop_local(&self, engine: &Engine, row: &Value) -> Result<()> {
+        let id = container_id(text(&row["containerId"]))?;
+        if text(&row["state"]).eq_ignore_ascii_case("running")
+            && let Err(e) = engine.call("stopContainer", json!([id,{"t":10}])).await
+            && super::engine::status(&e) != Some(304)
+        {
+            return Err(e);
+        }
+        self.end_local_session(row);
         Ok(())
     }
 
@@ -117,12 +141,7 @@ impl Service {
         let running = text(&row["state"]).eq_ignore_ascii_case("running");
         match kind {
             "delete_instance" => return self.delete_local(&engine, &row, remove).await,
-            "stop" => {
-                if running {
-                    engine.call("stopContainer", json!([id,{"t":10}])).await?;
-                }
-                return Ok(());
-            }
+            "stop" => return self.stop_local(&engine, &row).await,
             "restart" => {
                 engine.call("restartContainer", json!([id,{"t":0}])).await?;
             }
@@ -198,5 +217,70 @@ mod tests {
         assert!(text(&event["line"]).starts_with("AB\tC"));
         assert_eq!(text(&event["line"]).len(), 12_000);
         assert!(event.get("other").is_none());
+    }
+
+    #[tokio::test]
+    async fn confirmed_stop_ends_only_the_stopped_instances_session() {
+        use crate::service::engine::tests::{fixture, reply};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let profile = tempfile::tempdir().unwrap();
+                let app = Service::fixture(profile.path());
+                app.fixture_tab("one", "local:ab");
+                app.fixture_tab("two", "local:cd");
+                app.start_gateway("one", false);
+                assert_ne!(app.gateway_epoch("local:ab"), 0);
+                let (engine, server) = fixture().await;
+                let row = json!({"containerId":"ab","state":"running"});
+                for status in [500, 204] {
+                    let (result, _) = tokio::join!(
+                        app.stop_local(&engine, &row),
+                        reply(&server, "POST /containers/ab/stop?t=10", status, b"")
+                    );
+                    assert_eq!(result.is_ok(), status == 204);
+                    assert_eq!(app.tab("one").is_null(), status == 204);
+                    assert_eq!(app.gateway_epoch("local:ab") == 0, status == 204);
+                    assert_eq!(app.tab("two")["containerId"], "cd");
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn migrated_image_outlives_workspace_cleanup_including_failures() {
+        use crate::service::{
+            code,
+            engine::tests::{fixture, reply},
+        };
+        tokio::task::LocalSet::new().run_until(async {
+            for exit_code in [0, 7] {
+                let profile = tempfile::tempdir().unwrap();
+                let app = Service::fixture(profile.path());
+                let workspace = profile.path().join("data");
+                std::fs::create_dir(&workspace).unwrap();
+                let (engine, server) = fixture().await;
+                let row = json!({"containerId":"a1", "labels":{"a0.launcher.cloneImageRef":"a0-launcher-clone:clone-test"}});
+                let inspect = json!({"Image":"sha256:local","Mounts":[{"Destination":"/a0/usr","Type":"bind","Source":workspace}]});
+                let serve = async {
+                    reply(&server, "GET /containers/a1/json", 200, inspect.to_string().as_bytes()).await;
+                    reply(&server, "DELETE /containers/a1?force=true", 204, b"").await;
+                    reply(&server, "GET /containers/json?all=true", 200, b"[]").await;
+                    let (_, body) = reply(&server, "POST /containers/create", 201, br#"{"Id":"helper"}"#).await;
+                    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["Image"], "sha256:local");
+                    reply(&server, "POST /containers/helper/start", 204, b"").await;
+                    reply(&server, "POST /containers/helper/wait", 200, json!({"StatusCode":exit_code}).to_string().as_bytes()).await;
+                    reply(&server, "DELETE /containers/helper?force=true", 204, b"").await;
+                    reply(&server, "DELETE /images/a0-launcher-clone:clone-test?force=false", 200, b"[]").await;
+                };
+                let (result, ()) = tokio::join!(app.delete_local(&engine, &row, true), serve);
+                if exit_code == 0 {
+                    result.unwrap();
+                    assert!(!workspace.exists());
+                } else {
+                    assert_eq!(code(&result.unwrap_err()), "INSTANCE_DELETED_STORAGE_REMAINS");
+                    assert!(workspace.exists());
+                }
+            }
+        }).await;
     }
 }

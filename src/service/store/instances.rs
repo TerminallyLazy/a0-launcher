@@ -314,6 +314,21 @@ pub(super) fn remotes(state: &Value) -> Vec<Value> {
         .collect()
 }
 
+// A previously selected folder and scopes may still be useful after a move,
+// but the new server needs a fresh explicit grant before it can use them.
+pub(in crate::service) fn pause_remote_access(state: &mut Value, id: &str) {
+    let key = super::host_access::host_access_instance_key("remote", id);
+    if let Some(config) = state
+        .get_mut("hostAccess")
+        .and_then(|host| host.get_mut("instances"))
+        .and_then(|records| records.get_mut(&key))
+        .filter(|entry| entry.is_object())
+    {
+        config["configured"] = false.into();
+        config["masterEnabled"] = false.into();
+    }
+}
+
 pub(super) fn save_remote(state: &mut Value, input: &Value) -> Result<Value> {
     let mut list = remotes(state);
     let url = normalize_remote_instance_url(text(&input["url"]))?;
@@ -328,7 +343,16 @@ pub(super) fn save_remote(state: &mut Value, input: &Value) -> Result<Value> {
         return Err(invalid("Another remote Instance already uses this URL"));
     }
     let existing = index.map_or(&Value::Null, |i| &list[i]);
-    let record = remote(input, existing, true)?;
+    let mut record = remote(input, existing, true)?;
+    if existing.is_object() && !super::super::auth::same(text(&existing["url"]), &url) {
+        pause_remote_access(state, text(&record["id"]));
+        if input["allowUntrustedCertificate"] != true {
+            record
+                .as_object_mut()
+                .unwrap()
+                .remove("allowUntrustedCertificate");
+        }
+    }
     match index {
         Some(i) => list[i] = record.clone(),
         None if list.len() >= MAX_REMOTE_INSTANCES => {

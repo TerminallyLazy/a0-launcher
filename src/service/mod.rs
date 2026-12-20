@@ -64,6 +64,10 @@ use std::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+// Docker stop can take ten seconds. Leave a recovery margin for
+// deleting the replacement and restarting the original.
+pub const ROLLBACK_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub const MAX_FRAME: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]

@@ -17,6 +17,11 @@ use std::{
 
 use crate::service::MAX_FRAME;
 
+// Allow the service to drain Docker operations, close WSL, and flush IPC
+// before falling back to a forced shutdown. Idle launches still quit at once.
+pub const QUIT_GRACE: Duration =
+    crate::service::ROLLBACK_GRACE.saturating_add(Duration::from_secs(4));
+
 // Prepare the desktop environment before adding command-specific variables.
 // Rune's AppImage scrub replaces the entire environment on the command.
 #[cfg(target_os = "linux")]
@@ -278,7 +283,7 @@ impl Worker {
         let child = self.child.clone();
         self.pipe.send(json!({"type":"shutdown"}));
         thread::spawn(move || {
-            let until = Instant::now() + Duration::from_millis(9500);
+            let until = Instant::now() + QUIT_GRACE - Duration::from_millis(500);
             loop {
                 if let Ok(mut child) = child.lock() {
                     if !matches!(child.try_wait(), Ok(None)) {

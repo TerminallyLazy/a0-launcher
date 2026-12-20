@@ -261,14 +261,15 @@ impl Service {
                     let active = current(&rows, &active_name(&app.image_repo))
                         .ok_or_else(|| error("NO_ACTIVE_INSTANCE", "No active Instance."))?;
                     let id = text(&active["containerId"]);
-                    if running(active) != start {
-                        set_running(&engine, id, start).await?;
-                    }
                     if start {
+                        if !running(active) {
+                            set_running(&engine, id, true).await?;
+                        }
                         app.wait_with_progress(&engine, id, "Starting (waiting for UI)", &op)
                             .await?;
                         "Started"
                     } else {
+                        app.stop_local(&engine, active).await?;
                         "Stopped"
                     }
                 }
@@ -367,6 +368,9 @@ impl Service {
                 transaction
                     .park(&retained_name(repo, text(&old["tag"])))
                     .await?;
+                // A replacement can bind the same URL. Retire the previous
+                // tab's cookies and Host access lease before starting it.
+                self.end_local_session(old);
             }
             check_cancel(op)?;
             let (id, message) = if let Some(target) = selected {

@@ -126,14 +126,27 @@ async fn clone_root(root: PathBuf, source: &Path) -> Result<PathBuf> {
                 .any(|c| c == std::path::Component::ParentDir),
         unavailable()
     );
-    let real_source = fs::canonicalize(source).await.map_err(|_| unavailable())?;
+    let real_source = match fs::symlink_metadata(source).await {
+        Ok(meta) if meta.is_dir() => fs::canonicalize(source).await.map_err(|_| unavailable())?,
+        // A repository mounted at /a0 need not have created usr yet. Resolve
+        // the existing parent only for a genuinely absent leaf, never a link.
+        Err(e) if e.kind() == ErrorKind::NotFound && source.ends_with("usr") => {
+            let parent = source.parent().ok_or_else(unavailable)?;
+            fs::canonicalize(parent)
+                .await
+                .map_err(|_| unavailable())?
+                .join("usr")
+        }
+        _ => return Err(unavailable()),
+    };
     for ancestor in root.ancestors() {
         let real = match fs::canonicalize(ancestor).await {
             Ok(path) => path,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(_) => return Err(unavailable()),
         };
-        if !real.starts_with(&real_source) {
+        let resolved = real.join(root.strip_prefix(ancestor).map_err(|_| unavailable())?);
+        if !resolved.starts_with(&real_source) {
             return Ok(root);
         }
         let parent = source
