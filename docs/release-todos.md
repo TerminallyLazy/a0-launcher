@@ -1,6 +1,6 @@
 # Release checks
 
-This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
+This checklist covers [v1.12](https://github.com/TerminallyLazy/a0-launcher/releases/tag/v1.12) of `TerminallyLazy/a0-launcher`. The public macOS builds are ad hoc signed. The local Developer ID check below used a separate build. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
 ## Native desktop verification
 
@@ -26,7 +26,7 @@ A local Developer ID build at `1379d4f` used [Agent Zero 2.16](https://github.co
 
 - Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `main` and `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork’s `codex/migrate-to-rune` branch, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
 - Inspect the packaged tests separately. The Mac jobs open the app extracted from the update ZIP and verify the DMG. Both Windows package jobs reinstall the Launcher with an isolated test identity. The Linux package jobs check extract-and-run, the version banner, rollback after a simulated relaunch failure and a successful swap in a temporary folder. The Linux x64 job also checks Docker on a hosted runner. Inspect each result before claiming coverage.
-- Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
+- Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.12` uses `1.12` in public names and `1.12.0` in platform metadata.
 - Verify the six native build receipts, architecture, licenses, checksums and sizes. Check that the bundle contains a single Launcher executable and no Node runtime, Node modules or reference service. The opt-in hosted checks use disposable credentials. On Linux they start a private Secret Service session. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
 - Confirm the eight platform files below, four compatibility indexes and one `content.json` from the same tag. The public release should have 13 required assets. Squirrel, NuGet, Windows x86, DEB and RPM remain outside this release path.
 
