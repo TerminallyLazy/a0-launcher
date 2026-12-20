@@ -55,14 +55,18 @@ Keep build jobs read-only. Restrict signing secrets to the macOS keychain setup
 step. Supply platform tools with pinned versions and verified digests. Keep
 shell commands free of interpolated user input and generated secrets.
 
-The content job packages app/ from the same source commit. Exclude hidden
-files, tests and AGENTS.md. Reject symlinks. Use the release_tag property and
-UTF-8 or base64 file entries expected by src/service/releases/content.rs. Check the required
-files, 4096-entry limit and 48 MiB download limit. Pass the result to
-the release job for one upload with the desktop artifacts. GitHub suppresses
+The content job uses packaging/scripts/showcase.js from the same commit.
+Include only the six allowlisted PNGs and slides.json under assets/setup-showcase.
+Use structured UTF-8 and base64 entries, the matching release_tag and file_count.
+Reject symlinks and honor the limits in src/service/releases/content.rs and
+src/showcase.rs. Validate each release tag against the canonical public version
+of its checked-out package and confirm the commit belongs to main. Pass the
+result to the release job for one upload with the desktop artifacts. GitHub suppresses
 automatic release events created with the workflow token. Keep the explicit
 reusable workflow call. A standalone manual dispatch with a tag refreshes
-content on that release. An empty tag only uploads a workflow artifact.
+content on that release. Before a standalone upload, recheck the tag's commit,
+its ancestry on main and the archive's release_tag. An empty tag only uploads
+a workflow artifact.
 
 When version or release contracts change, update the root and affected
 packaging documentation. Verify actual release artifacts after moving tags.

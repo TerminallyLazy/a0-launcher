@@ -64,7 +64,7 @@ fn platform_kind() -> &'static str {
         "linux"
     }
 }
-fn step_patch(kind: &str, phase: &str, status: &str) -> Value {
+pub(crate) fn step_patch(kind: &str, phase: &str, status: &str) -> Value {
     let labels = steps(kind);
     let active = labels
         .iter()

@@ -7,7 +7,7 @@
     "start": "cargo run --locked --bin a0-launcher --",
     "dev": "rune dev",
     "check": "rune check",
-    "test": "node --test \"app/**/*.test.mjs\" \"shell/**/*.test.js\" \"packaging/**/*.test.js\" && npm run test:reference",
+    "test": "node --test \"packaging/**/*.test.js\" && npm run test:reference",
     "test:native": "cargo test --locked",
     "test:smoke": "node scripts/smoke.js",
     "package": "npm run desktop:dir",

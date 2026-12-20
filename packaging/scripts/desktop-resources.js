@@ -1,26 +1,15 @@
 "use strict";
 
-// The Rust executable runs both the native host and its service. Only static
-// browser assets and release identity belong in the resource directory.
+// The executable owns the native Launcher and its private service. These
+// are the only external resources they read from an installed bundle.
 const fs = require("node:fs");
 const path = require("node:path");
 const { PROJECT_ROOT } = require("./tooling");
+const { FILES, readShowcase } = require("./showcase");
 const { name, license } = require("../../package.json");
 
-const DASHBOARD_FILES = [
-  "app/index.html",
-  "app/docker_manager.js",
-  "app/a0ui/js/initFw.js",
-  "app/components/docker-manager/sidebar/rune-dashboard.js"
-];
-
-const SHELL_FILES = [
-  "shell/assets/icon.png",
-  "shell/build-info.json",
-  "shell/a0_tag_overlay.css",
-  "shell/a0_tag_overlay.html",
-  "shell/a0_tag_overlay.js"
-];
+const SHELL_FILES = ["LICENSE", "shell/assets/icon.png", "shell/build-info.json"];
+const DIRECTORIES = new Set(["app", "app/assets", "app/assets/setup-showcase", "shell", "shell/assets"]);
 
 function resourceDirectory(platform, bundle) {
   switch (platform) {
@@ -31,31 +20,20 @@ function resourceDirectory(platform, bundle) {
   }
 }
 
-function includeSource(file) {
-  const base = path.basename(file);
-  if (base.startsWith(".") || base === "AGENTS.md" || base === "node_modules" || /\.test\.[cm]?js$/u.test(base)) {
-    return false;
-  }
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() && !stat.isDirectory()) throw new Error("Refusing to package a link or special file: " + file);
-  return true;
-}
-
 function verifyResources(directory, plan) {
-  const required = new Set([...DASHBOARD_FILES, ...SHELL_FILES, "package.json", "LICENSE"]);
+  const required = new Set([...FILES, ...SHELL_FILES, "package.json"]);
+  if (!fs.lstatSync(directory).isDirectory()) throw new Error("Invalid Launcher resource directory.");
   for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
     const file = path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join("/");
-    const allowed = file.startsWith("app/") || (entry.isDirectory()
-      ? ["app", "shell", "shell/assets"].includes(file) : required.has(file));
-    if (!allowed || /^(node(?:\.exe)?|node_modules|NODE_LICENSE\.txt)$/iu.test(entry.name) ||
-        entry.name.endsWith(".node") || !(entry.isDirectory() || entry.isFile())) {
-      throw new Error("Unexpected Launcher resource: " + file);
-    }
-    if (entry.isFile() && required.has(file) && fs.statSync(path.join(directory, file)).size > 0) required.delete(file);
+    if (entry.isDirectory() && DIRECTORIES.has(file)) continue;
+    if (!entry.isFile() || !required.has(file)) throw new Error("Unexpected Launcher resource: " + file);
+    if (fs.statSync(path.join(directory, file)).size > 0) required.delete(file);
   }
   if (required.size) throw new Error("Missing Launcher resources: " + [...required].join(", "));
+  readShowcase(directory);
   const metadata = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-  if (metadata.name !== name || metadata.version !== plan.releaseVersion || metadata.dependencies || metadata.scripts) {
+  if (metadata.name !== name || metadata.version !== plan.releaseVersion ||
+      Object.keys(metadata).some(key => !["name", "version", "license"].includes(key))) {
     throw new Error("Invalid Launcher package identity or unexpected runtime dependencies.");
   }
   const build = JSON.parse(fs.readFileSync(path.join(directory, "shell/build-info.json"), "utf8"));
@@ -65,12 +43,22 @@ function verifyResources(directory, plan) {
 }
 
 function stageResources(directory, plan) {
-  fs.mkdirSync(directory, { recursive: true });
-  for (const file of ["LICENSE", ...SHELL_FILES, "app"]) {
-    fs.cpSync(path.join(PROJECT_ROOT, file), path.join(directory, file), { recursive: true, filter: includeSource });
+  const files = readShowcase(PROJECT_ROOT);
+  for (const folder of ["shell", "shell/assets"]) {
+    if (!fs.lstatSync(path.join(PROJECT_ROOT, folder)).isDirectory()) throw new Error("Invalid Launcher directory: " + folder);
+  }
+  for (const file of SHELL_FILES) {
+    const src = path.join(PROJECT_ROOT, file);
+    if (!fs.lstatSync(src).isFile()) throw new Error("Invalid Launcher resource: " + file);
+    files.set(file, fs.readFileSync(src));
+  }
+  for (const [file, bytes] of files) {
+    const target = path.join(directory, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, bytes, { flag: "wx" });
   }
   fs.writeFileSync(path.join(directory, "package.json"),
-    JSON.stringify({ name, version: plan.releaseVersion, license }, null, 2) + "\n");
+    JSON.stringify({ name, version: plan.releaseVersion, license }, null, 2) + "\n", { flag: "wx" });
   verifyResources(directory, plan);
 }
 

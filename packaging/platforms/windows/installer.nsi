@@ -86,10 +86,10 @@ Section
   WriteUninstaller "$INSTDIR\${UNINSTALL_FILENAME}"
   ${If} ${Errors}
   ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\app\index.html"
+  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\app\assets\setup-showcase\slides.json"
   ${OrIfNot} ${FileExists} "$INSTDIR\launcher\package.json"
   ${OrIfNot} ${FileExists} "$INSTDIR\launcher\shell\build-info.json"
-    Abort "Could not install the Launcher and its dashboard resources."
+    Abort "Could not install the Launcher and its setup resources."
   ${EndIf}
   Call A0LauncherRestoreUserData
 

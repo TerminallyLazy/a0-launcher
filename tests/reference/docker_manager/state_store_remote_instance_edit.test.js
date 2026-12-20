@@ -73,6 +73,21 @@ test('an edit cannot move an Instance onto the URL of another one', async () => 
   assert.equal((await saved(first.id)).name, 'First again');
 });
 
+// Preserve the renderer cache behavior as a fixture for the old manager.
+// The native cache is checked directly in src/native/sync.rs.
+function upsertRemoteInstance(store, remote = null) {
+  if (!remote || typeof remote !== 'object') return;
+  const id = typeof remote.id === 'string' ? remote.id.trim() : '';
+  const url = typeof remote.url === 'string' ? remote.url.trim() : '';
+  if (!id || !url) return;
+  const current = Array.isArray(store.remoteInstances) ? store.remoteInstances : [];
+  const existing = current.find((item) => item?.id === id) || {};
+  store.remoteInstances = [
+    ...current.filter((item) => item?.id !== id),
+    { ...existing, ...remote, allowUntrustedCertificate: remote.allowUntrustedCertificate === true }
+  ];
+}
+
 test('trust changes preserve login metadata while origin changes pause sign-in in both caches', async () => {
   const remote = await stateStore.writeRemoteInstance({
     url: 'https://cached.example.com/', allowUntrustedCertificate: true
@@ -100,16 +115,14 @@ test('trust changes preserve login metadata while origin changes pause sign-in i
     store: { remoteInstances: [current] }
   });
   const manager = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
-  const renderer = fs.readFileSync(path.join(__dirname, '../../../app/docker_manager.js'), 'utf8');
   vm.runInContext(
     manager.slice(manager.indexOf('function publishCachedState('), manager.indexOf('function backgroundOperationsSnapshot('))
-    + manager.slice(manager.indexOf('async function updateRemoteInstance('), manager.indexOf('async function setRemoteInstanceCredentials('))
-    + renderer.slice(renderer.indexOf('function upsertRemoteInstance('), renderer.indexOf('function patchLocalInstance(')),
+    + manager.slice(manager.indexOf('async function updateRemoteInstance('), manager.indexOf('async function setRemoteInstanceCredentials(')),
     context
   );
   for (const enabled of [false, true, false]) {
     const updated = await context.updateRemoteInstance(remote.id, { allowUntrustedCertificate: enabled });
-    context.upsertRemoteInstance(updated);
+    upsertRemoteInstance(context.store, updated);
     context.patchCachedRemoteInstance(remote.id, { launcherCredentials: credentialMetadata });
     for (const record of [context._cachedState.remoteInstances[0], context.store.remoteInstances[0]]) {
       assert.equal(record.allowUntrustedCertificate, enabled);
@@ -126,7 +139,7 @@ test('trust changes preserve login metadata while origin changes pause sign-in i
     [remote.url, credentialMetadata]
   ]) {
     const updated = await context.updateRemoteInstance(remote.id, { url });
-    context.upsertRemoteInstance(updated);
+    upsertRemoteInstance(context.store, updated);
     for (const record of [published.at(-1).remoteInstances[0], context.store.remoteInstances[0]]) {
       assert.deepEqual(record.launcherCredentials, expected);
     }

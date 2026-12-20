@@ -1,14 +1,9 @@
-//! Native Launcher navigation, health and Instance actions. This view only mirrors the main
-//! document's aggregate presentation state. It cannot select a server, run
-//! Docker, perform an update or grant access by itself.
-
+//! Navigation and toolbar derived from the native controller.
+use crate::native::{self, txt};
 use crate::{MAIN, State};
 use rune::{Color, El, Icon, Image, Tx, col, el, icon, row, spacer, text, tok::TextStyle};
-use serde::Deserialize;
-use wry::WebView;
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(PartialEq, Eq)]
 enum Section {
     Sessions,
     Versions,
@@ -16,8 +11,7 @@ enum Section {
     Settings,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[derive(PartialEq, Eq)]
 enum UpdateState {
     Disabled,
     Checking,
@@ -29,15 +23,13 @@ enum UpdateState {
     Installing,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(PartialEq, Eq)]
 enum CreateReason {
     Versions,
     Busy,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(PartialEq, Eq)]
 struct InstanceTools {
     create: bool,
     create_reason: Option<CreateReason>,
@@ -45,11 +37,9 @@ struct InstanceTools {
     runtime: Option<bool>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(PartialEq, Eq)]
 pub struct Snapshot {
-    #[serde(default)]
-    tools: Option<InstanceTools>,
+    tools: InstanceTools,
     section: Section,
     active: bool,
     blocked: bool,
@@ -67,24 +57,83 @@ pub struct Snapshot {
     install: String,
 }
 
-impl Snapshot {
-    pub fn tools_ready(&self) -> bool {
-        self.tools.is_some()
+pub(crate) fn snapshot(state: &State) -> Snapshot {
+    let d = native::data(state);
+    let update = &state.splash.update;
+    let local = d["containers"].as_array().map_or(&[][..], Vec::as_slice);
+    let remote = d["remoteInstances"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let available = d["dockerAvailable"] == true || d["runtime"]["state"] == "ready";
+    let loaded = d["stateLoaded"] == true;
+    let busy = native::busy(state);
+    Snapshot {
+        tools: InstanceTools {
+            create: loaded && native::can_create(state),
+            create_reason: Some(if busy {
+                CreateReason::Busy
+            } else {
+                CreateReason::Versions
+            }),
+            connect: loaded && !busy,
+            runtime: (loaded && !available).then_some(!busy),
+        },
+        active: !native::active(state).is_empty(),
+        loading: d["loading"] == true,
+        loaded,
+        available,
+        failed: !txt(&d["error"]).is_empty(),
+        blocked: !loaded || native::blocking(state, MAIN),
+        local: local.len() as u32,
+        remote: remote.len() as u32,
+        running: local
+            .iter()
+            .filter(|v| txt(&v["state"]).eq_ignore_ascii_case("running"))
+            .count() as u32,
+        online: remote
+            .iter()
+            .filter(|v| v["health"]["status"] == "online")
+            .count() as u32,
+        checking: remote
+            .iter()
+            .any(|v| !matches!(txt(&v["health"]["status"]), "online" | "offline")),
+        section: match state.ui.section.as_str() {
+            "settings" => Section::Settings,
+            "advanced" => Section::Advanced,
+            "versions" => Section::Versions,
+            _ => Section::Sessions,
+        },
+        update: match txt(&update["state"]) {
+            "checking" => UpdateState::Checking,
+            "up-to-date" => UpdateState::UpToDate,
+            "error" => UpdateState::Error,
+            "update-available" => UpdateState::UpdateAvailable,
+            "downloading" => UpdateState::Downloading,
+            "downloaded" => UpdateState::Downloaded,
+            "installing" => UpdateState::Installing,
+            _ => UpdateState::Disabled,
+        },
+        percent: (100.
+            * update["progress"]
+                .as_f64()
+                .unwrap_or_default()
+                .clamp(0., 1.)) as u8,
+        install: match txt(&update["button"]) {
+            label @ ("Install and restart"
+            | "Open disk image"
+            | "Open installer"
+            | "Show AppImage") => label,
+            _ => "Install update",
+        }
+        .to_owned(),
     }
 }
 
-pub fn acknowledge(web: &WebView, tools: bool) {
-    let _ = web.evaluate_script("window.dispatchEvent(new Event('dm:dashboard-ready'))");
-    if tools {
-        let _ = web.evaluate_script("window.dispatchEvent(new Event('dm:instance-tools-ready'))");
-    }
-}
-
-// The native slot fills the full window for every Instance, including when a
-// dialog temporarily hides the live page or a tab is being dragged. Keep the
-// trusted document mounted through all transitions.
 pub fn width(state: &State, key: &str, window_width: f32) -> f32 {
-    if key == MAIN && state.active.is_none() && state.dashboard.as_ref().is_some_and(|s| !s.active)
+    if key == MAIN
+        && state.root.is_some()
+        && state.active.is_none()
+        && native::active(state).is_empty()
     {
         (window_width * 0.19).round().clamp(184., 256.)
     } else {
@@ -92,24 +141,8 @@ pub fn width(state: &State, key: &str, window_width: f32) -> f32 {
     }
 }
 
-fn send_action(state: &mut State, action: &'static str, tx: &mut Tx) {
-    if let Some(snapshot) = &state.dashboard
-        && !snapshot.active
-        && !snapshot.blocked
-        && snapshot.update != UpdateState::Installing
-        && let Some(web) = state
-            .documents
-            .get(MAIN)
-            .and_then(|d| d.surface.web.as_ref())
-    {
-        // Static commands only. The page checks its current modal and update
-        // state again before dispatching a named action.
-        let _ = web.evaluate_script(&format!(
-            "window.dispatchEvent(new CustomEvent('dm:dashboard-action',{{detail:{}}}))",
-            serde_json::json!(action)
-        ));
-        tx.focus_when_shown("launcher", false);
-    }
+fn send_action(state: &mut State, action: &'static str, _: &mut Tx) {
+    native::toolbar(state, action)
 }
 
 const WHITE: u32 = 0xf4f4f4;
@@ -127,7 +160,7 @@ const fn glyph(name: &'static str, body: &'static str) -> Icon {
     }
 }
 
-static GRID: Icon = glyph(
+pub(crate) static GRID: Icon = glyph(
     "a0-instances",
     r#"<g stroke="currentColor" stroke-width="1.8" fill="none"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></g>"#,
 );
@@ -155,11 +188,11 @@ static SETTINGS: Icon = glyph(
     "a0-settings",
     r#"<path d="M4 7h3m6 0h7M4 17h7m6 0h3" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/><g stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></g>"#,
 );
-static ARROW: Icon = glyph(
+pub(crate) static ARROW: Icon = glyph(
     "a0-link",
     r#"<path d="M6 18 18 6M7 6h11v11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
 );
-static REFRESH: Icon = glyph(
+pub(crate) static REFRESH: Icon = glyph(
     "a0-refresh",
     r#"<path d="M20 12a8 8 0 1 1-2-5.3L20 9M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
@@ -433,11 +466,8 @@ fn action_button(
     item
 }
 
-/// Show the native action row only when this content version exposes its
-/// existing dialog handlers. No address, resource id or Docker option crosses
-/// the presentation channel. The webview owns the forms and confirmation.
 pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
-    let tools = s.tools.as_ref()?;
+    let tools = &s.tools;
     if s.section != Section::Sessions || s.active {
         return None;
     }
@@ -498,13 +528,7 @@ pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
         tools.connect,
     ));
     if s.blocked || s.update == UpdateState::Installing {
-        // Extend the document's modal scrim across the native toolbar.
-        bar = bar.inert().child(
-            el().absolute(0., 0.)
-                .size(width, TOOLS_HEIGHT)
-                .fill(Color::srgb(0).alpha(0.56))
-                .a11y_hidden(),
-        );
+        bar = bar.inert();
     }
     Some((bar, TOOLS_HEIGHT))
 }
@@ -572,7 +596,7 @@ pub fn rail(s: &Snapshot, wordmark: Option<&Image>, width: f32, height: f32, gla
         content = content.child(update);
     }
     if s.blocked || s.update == UpdateState::Installing {
-        content = content.inert().opacity(0.45);
+        content = content.inert();
     }
     // AppKit replaces the parent's fill when glass is available. Put the
     // dark tint on a child so text remains legible over bright backgrounds.
@@ -598,31 +622,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_ready_home_document_reserves_rail_space() {
+    fn only_a_ready_home_window_reserves_rail_space() {
         let mut state = State::default();
         assert_eq!(width(&state, MAIN, 800.), 0.);
-        let mut data = json!({
-            "section":"sessions", "active":false, "blocked":false, "loading":false,
-            "loaded":true, "failed":false, "available":false, "local":0, "running":0,
-            "remote":2, "online":1, "checking":false, "update":"up-to-date",
-            "percent":0, "install":"Install update"
-        });
-        state.dashboard = Some(serde_json::from_value(data.clone()).unwrap());
+        state.root = Some("fixture".into());
         assert_eq!(width(&state, MAIN, 800.), 184.);
         assert_eq!(width(&state, MAIN, 1920.), 256.);
         assert_eq!(width(&state, "instance-tab-1", 1280.), 0.);
-        // Either signal may arrive first as the shell and renderer switch tabs.
         state.active = Some(("instance-tab-1".to_owned(), 0., 47.));
         assert_eq!(width(&state, MAIN, 1280.), 0.);
         state.active = None;
-        state.dashboard.as_mut().unwrap().active = true;
+        state.ui.tabs = json!({"activeTabId":"instance-tab-1"});
         assert_eq!(width(&state, MAIN, 1280.), 0.);
-        data["tools"] = json!({"create":false, "createReason":"versions", "connect":true});
-        assert!(serde_json::from_value::<Snapshot>(data.clone()).is_ok());
-        data["tools"]["createReason"] = json!("untrusted text");
-        assert!(serde_json::from_value::<Snapshot>(data.clone()).is_err());
-        data["tools"] = serde_json::Value::Null;
-        data["url"] = json!("https://private.invalid");
-        assert!(serde_json::from_value::<Snapshot>(data).is_err());
+        assert!(toolbar(&snapshot(&state), 0., 900.).is_none());
     }
 }

@@ -82,14 +82,18 @@ impl Resources {
         let packaged = bundled.join("package.json").is_file();
         let root = if packaged {
             let root = bundled.canonicalize()?;
-            if !root.join("app/index.html").is_file()
+            if !root.join("app/assets/setup-showcase/slides.json").is_file()
                 || !root.join("shell/build-info.json").is_file()
+                || !root.join("shell/assets/icon.png").is_file()
+                || crate::showcase::FILES
+                    .iter()
+                    .any(|name| !root.join("app/assets/setup-showcase").join(name).is_file())
             {
                 bail!("The Launcher resources are incomplete. Reinstall Launcher.");
             }
             root
         } else {
-            // Never serve JavaScript from the launch directory of an installed build.
+            // Never use the launch directory as an installed build’s resource root.
             let src = Path::new(env!("CARGO_MANIFEST_DIR"));
             if !cfg!(debug_assertions) && !dir.starts_with(src.join("target")) {
                 bail!("Launcher resources are missing. Reinstall Launcher.");

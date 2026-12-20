@@ -1,4 +1,4 @@
-use crate::{MAIN, State, TITLE, dashboard};
+use crate::{MAIN, State, TITLE, dashboard, native};
 use rune::{Color, Cx, El, Image, ImageCache, Tx, Waker, col, el, row, text};
 use serde_json::Value;
 
@@ -7,14 +7,14 @@ pub struct Splash {
     pub error: Option<String>,
     pub status: String,
     pub update: Value,
-    logo: Option<Image>,
+    pub(crate) logo: Option<Image>,
     wordmark: Option<Image>,
-    images: Option<ImageCache>,
+    pub(crate) images: Option<ImageCache>,
 }
 
 pub fn setup(s: &mut State, waker: Waker) {
     let images = s.splash.images.insert(ImageCache::new(waker));
-    // Use the same artwork as the HTML header, including its two lines of lettering.
+    // Keep the original two-line Launcher wordmark.
     // Cache a high-resolution raster once. Rune uses mips for narrower rails.
     s.splash.wordmark = Some(images.svg(
         &include_bytes!("../app/assets/a0-fullDark.svg")[..],
@@ -140,61 +140,84 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     .to_string();
     let (w, h) = cx.window_size();
-    let Some(doc) = s.documents.get(&key).filter(|_| s.root.is_some()) else {
+    if s.root.is_none() || !s.documents.contains_key(&key) {
         return splash(&s.splash);
-    };
+    }
+    if key.starts_with("tag-") {
+        return native::tag_view(s, &key, w, h);
+    }
+    let blocked = native::blocking(s, &key);
+    let concealed = blocked || native::dragging(s, &key);
+    let window = key.clone();
+    let bounds_key = format!("layout-{key}-{concealed}-{}", native::active(s).is_empty());
     let mut root = col()
         .key("shell")
-        .w_full()
-        .h_full()
-        .fill(Color::srgb(0x131313));
-    let rail_width = dashboard::width(s, &key, w);
-    let mut header = 0.;
-    if rail_width > 0.
-        && let Some(snapshot) = &s.dashboard
-    {
-        root = root.child(dashboard::rail(
-            snapshot,
-            s.splash.wordmark.as_ref(),
-            rail_width,
-            h,
-            cfg!(target_os = "macos")
-                && !cx.system_reduced_transparency()
-                && !cx.system_increased_contrast(),
-        ));
-        if let Some((bar, height)) =
-            dashboard::toolbar(snapshot, rail_width, (w - rail_width).max(1.))
-        {
-            root = root.child(bar);
-            header = height;
-        }
+        .size(w, h)
+        .fill(Color::srgb(0x131313))
+        .child(
+            el().absolute(0., 0.)
+                .size(w, h)
+                .key(bounds_key)
+                .on_layout_tx(move |s: &mut State, [_, _, w, h], _: &mut Tx| {
+                    native::layout(s, &window, w, h)
+                }),
+        );
+    let strip = native::strip_height(s, &key);
+    let mut body = el().key("body").size(w, h);
+    if strip > 0. {
+        body = body.child(native::strip(s, &key, w, h));
     }
-    root = root.child(
-        doc.surface.element(
-            el().key("launcher")
-                .absolute(rail_width, header)
-                .size((w - rail_width).max(1.), (h - header).max(1.)),
-        ),
-    );
+    if key == MAIN && native::active(s).is_empty() {
+        let rail = dashboard::width(s, &key, w);
+        let mut header = 0.;
+        let mut home = el().absolute(0., strip).size(w, h - strip);
+        if rail > 0. {
+            let snapshot = dashboard::snapshot(s);
+            home = home.child(dashboard::rail(
+                &snapshot,
+                s.splash.wordmark.as_ref(),
+                rail,
+                h - strip,
+                cfg!(target_os = "macos")
+                    && !cx.system_reduced_transparency()
+                    && !cx.system_increased_contrast(),
+            ));
+            if let Some((bar, height)) = dashboard::toolbar(&snapshot, rail, (w - rail).max(1.)) {
+                home = home.child(bar);
+                header = height;
+            }
+        }
+        let (pw, ph) = ((w - rail).max(1.), (h - header - strip).max(1.));
+        home = home.child(
+            el().absolute(rail, header)
+                .size(pw, ph)
+                .child(native::page(s, pw, ph)),
+        );
+        body = body.child(home);
+    }
+    let updating = s.splash.update["state"] == "installing";
+    root = root.child(if blocked || updating {
+        body.inert()
+    } else {
+        body
+    });
     for (id, tab) in &s.instances {
-        let origin = if tab.detached && key == *id && tab.visible {
-            Some((0., 47.))
-        } else if key == MAIN && !tab.detached {
-            s.active
-                .as_ref()
-                .filter(|(k, _, _)| k == id)
-                .map(|(_, x, y)| (*x, *y))
-        } else {
-            None
-        };
-        if let Some((x, y)) = origin.filter(|(x, y)| *x < w && *y < h) {
+        if let Some((x, y)) = s
+            .instance_origin(&key, id, tab)
+            .filter(|(x, y)| *x < w && *y < h)
+        {
             root = root.child(
                 tab.surface
                     .element(el().key(id.clone()).absolute(x, y).size(w - x, h - y)),
             );
-        } else if (tab.pending.is_some() || tab.returning.is_some()) && key == MAIN {
-            // Keep a mounted main-window slot while loading or returning
-            // from another window, before the renderer sends tab bounds.
+        } else if key == MAIN
+            && (tab.pending.is_some()
+                || tab.returning.is_some()
+                || (!tab.detached && !concealed && !updating && native::loading_first_page(s, id)))
+        {
+            // Creating the browser consumes pending before the first document
+            // loads. Keep the active slot mounted through that gap so the OS
+            // does not suspend a provisional load in a hidden webview.
             root = root.child(
                 tab.surface.element(
                     el().key(id.clone())
@@ -205,5 +228,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
     }
-    root
+    root.child(native::feedback(s, &key, w, h))
+        .child(native::overlay(s, &key, w, h))
 }

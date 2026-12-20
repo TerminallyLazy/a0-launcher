@@ -132,7 +132,7 @@ async function stageBundle(source, name, plan) {
   assert.deepEqual((await fs.readdir(resourceDirectory(plan.platform, source))).sort(), [
     'LICENSE', 'app', 'package.json', 'shell'
   ]);
-  for (const file of [binary, 'Assets/icon.ico', 'launcher/shell/build-info.json', 'launcher/package.json', 'launcher/app/index.html']) {
+  for (const file of [binary, 'Assets/icon.ico', 'launcher/shell/build-info.json', 'launcher/package.json', 'launcher/app/assets/setup-showcase/slides.json']) {
     const stat = await fs.lstat(path.join(source, file));
     assert.ok(stat.isFile() && stat.size > 0, 'Invalid bundle file ' + file);
   }
@@ -184,8 +184,8 @@ test('native setup installs static resources, preserves settings on reinstall an
     await fs.mkdir(path.join(source, 'Assets'));
     await fs.copyFile(path.join(PROJECT_ROOT, 'shell/assets/icon.ico'), path.join(source, 'Assets', 'icon.ico'));
     await fs.writeFile(path.join(source, name + '.exe'), 'fixture');
-    await fs.mkdir(path.join(source, 'launcher', 'app'));
-    await fs.writeFile(path.join(source, 'launcher', 'app', 'index.html'), 'fixture');
+    await fs.mkdir(path.join(source, 'launcher', 'app', 'assets', 'setup-showcase'), { recursive: true });
+    await fs.writeFile(path.join(source, 'launcher', 'app', 'assets', 'setup-showcase', 'slides.json'), '[]');
     await fs.writeFile(path.join(source, 'launcher', 'package.json'), '{}');
     await fs.writeFile(path.join(source, 'launcher', 'shell', 'build-info.json'), '{}');
   }
@@ -195,7 +195,7 @@ test('native setup installs static resources, preserves settings on reinstall an
     '/DOUTPUT_FILE=' + setup, path.resolve(__dirname, '../platforms/windows/installer.nsi')
   ], options);
   const payload = new Map();
-  for (const file of [name + '.exe', 'launcher/app/index.html', 'launcher/package.json', 'launcher/shell/build-info.json']) {
+  for (const file of [name + '.exe', 'launcher/app/assets/setup-showcase/slides.json', 'launcher/package.json', 'launcher/shell/build-info.json']) {
     payload.set(file, await fileDigest(path.join(source, file)));
   }
   async function verifyInstalledFiles() {

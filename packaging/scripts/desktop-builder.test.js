@@ -120,7 +120,7 @@ test("six Rune receipts stage 8 installers and updates, preserving the four lega
   assert.throws(() => verifyReleaseInputs(input, "9.8"), /checksum or size mismatch/);
 });
 
-test("a desktop bundle contains static assets and no interpreter or backend scripts", (t) => {
+test("a desktop bundle contains only native setup data and release identity", (t) => {
   const { verifyResources } = require("./desktop-resources");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-resources-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -134,22 +134,56 @@ test("a desktop bundle contains static assets and no interpreter or backend scri
     fs.writeFileSync(path.join(dir, file), data);
   };
   write("package.json", JSON.stringify({ name: "a0-launcher", version: plan.releaseVersion }));
-  const dashboard = ["app/index.html", "app/docker_manager.js", "app/a0ui/js/initFw.js",
-    "app/components/docker-manager/sidebar/rune-dashboard.js"];
-  for (const file of [...dashboard, "shell/assets/icon.png", "LICENSE",
-    "shell/a0_tag_overlay.html", "shell/a0_tag_overlay.js", "shell/a0_tag_overlay.css"]) write(file, "fixture");
+  const { readShowcase } = require("./showcase");
+  const { PROJECT_ROOT } = require("./tooling");
+  const files = readShowcase(PROJECT_ROOT);
+  for (const [file, bytes] of files) write(file, bytes);
+  for (const file of ["shell/assets/icon.png", "LICENSE"]) write(file, "fixture");
   write("shell/build-info.json", JSON.stringify({ githubRepo: "different/launcher" }));
   assert.throws(() => verifyResources(dir, plan), /update repository does not match/);
   write("shell/build-info.json", JSON.stringify({ githubRepo: "test/fixture" }));
   verifyResources(dir, plan);
-  for (const unexpected of ["node", "node.exe", "shell/main.js", "app/code.node", "app/node_modules"]) {
+  for (const unexpected of ["node", "node.exe", "shell/main.js", "app/code.node", "app/node_modules",
+    "app/index.html", "app/docker_manager.js", "shell/a0_tag_overlay.js", "app/assets/setup-showcase/computer-use.webm"]) {
     write(unexpected, "unexpected");
     assert.throws(() => verifyResources(dir, plan), /Unexpected Launcher resource/);
     fs.unlinkSync(path.join(dir, unexpected));
   }
-  for (const file of dashboard) {
+  for (const [file, bytes] of files) {
     fs.unlinkSync(path.join(dir, file));
     assert.throws(() => verifyResources(dir, plan), /Missing Launcher resources/);
-    write(file, "fixture");
+    write(file, bytes);
   }
+});
+
+test("release content contains only the bounded slides manifest and its six PNGs", (t) => {
+  const { FILES, contentBundle, readShowcase } = require("./showcase");
+  const { PROJECT_ROOT } = require("./tooling");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-content-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = readShowcase(PROJECT_ROOT);
+  const bundle = JSON.parse(contentBundle(PROJECT_ROOT, "v1.11"));
+  assert.equal(bundle.release_tag, "v1.11");
+  assert.equal(bundle.file_count, 7);
+  assert.deepEqual(Object.keys(bundle.files), FILES.map(file => file.slice("app/".length)));
+  for (const [name, bytes] of files) {
+    const { encoding, data } = bundle.files[name.slice("app/".length)];
+    assert.equal(encoding, name.endsWith(".json") ? "utf8" : "base64");
+    assert.deepEqual(Buffer.from(data, encoding), bytes);
+    const target = path.join(dir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, bytes);
+  }
+  const manifest = path.join(dir, FILES[0]);
+  const extra = path.join(path.dirname(manifest), "untrusted.js");
+  fs.writeFileSync(extra, "unexpected");
+  assert.throws(() => contentBundle(dir, "v1.11"), /Unexpected setup file/);
+  fs.unlinkSync(extra);
+  const slides = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  slides[0].media = "../untrusted.js";
+  fs.writeFileSync(manifest, JSON.stringify(slides));
+  assert.throws(() => contentBundle(dir, "v1.11"), /unexpected media/);
+  fs.writeFileSync(manifest, files.get(FILES[0]));
+  fs.writeFileSync(path.join(dir, FILES[1]), "not an image");
+  assert.throws(() => contentBundle(dir, "v1.11"), /PNG/);
 });

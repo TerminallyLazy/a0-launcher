@@ -3,6 +3,7 @@
 mod cli;
 pub(super) use cli::credential_helper;
 mod files;
+pub(crate) use files::MAX_BYTES;
 mod output;
 #[cfg(test)]
 mod tests;

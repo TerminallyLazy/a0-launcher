@@ -16,12 +16,14 @@ use std::{
 };
 use tokio::sync::OwnedMutexGuard;
 
-pub(super) use instances::pause_remote_access;
+pub(crate) use instances::pause_remote_access;
 pub use instances::{
     normalize_instance_color, normalize_instance_favicon, normalize_instance_icon,
+    normalize_remote_instance_url,
 };
-pub(super) use preferences::{instance_defaults, retention, saved_ports};
+pub(crate) use preferences::instance_defaults;
 pub use preferences::{normalize_a0_tag_settings, normalize_storage_preferences};
+pub(super) use preferences::{retention, saved_ports};
 
 const STATE: &str = "state.json";
 const RELEASES: &str = "cache/releases.json";

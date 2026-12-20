@@ -316,7 +316,7 @@ pub(super) fn remotes(state: &Value) -> Vec<Value> {
 
 // A previously selected folder and scopes may still be useful after a move,
 // but the new server needs a fresh explicit grant before it can use them.
-pub(in crate::service) fn pause_remote_access(state: &mut Value, id: &str) {
+pub(crate) fn pause_remote_access(state: &mut Value, id: &str) {
     let key = super::host_access::host_access_instance_key("remote", id);
     if let Some(config) = state
         .get_mut("hostAccess")

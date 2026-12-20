@@ -1,0 +1,44 @@
+[
+  {
+    "id": "ui-first",
+    "title": "Manage Everything Through UI",
+    "description": "Configure models, plugins, and runtime behavior from Agent Zero's interface instead of editing JSON or YAML by hand.",
+    "mediaLabel": "Agent Zero model settings configured through the UI.",
+    "media": "everything-is-ui.png"
+  },
+  {
+    "id": "plugin-hub",
+    "title": "Plugin Hub",
+    "description": "Browse 100+ community plugins, then scan them for security risks before they become part of your workspace.",
+    "mediaLabel": "Agent Zero Plugin Hub with community plugins and categories.",
+    "media": "plugin-hub-view.png"
+  },
+  {
+    "id": "dox",
+    "title": "DOX Keeps Project Context Close",
+    "description": "Initialize AGENTS.md guidance so agents follow local rules, edit precisely, and keep the documentation current as the project changes.",
+    "mediaLabel": "DOX self-documenting AGENTS.md project context artwork.",
+    "media": "dox.png"
+  },
+  {
+    "id": "create-plugin",
+    "title": "Create Your Own Plugin",
+    "description": "Use the built-in a0-create-plugin skill to scaffold Agent Zero plugins with the right files, hooks, and conventions.",
+    "mediaLabel": "Agent Zero skill list showing the a0-create-plugin skill.",
+    "media": "a0-create-plugin-skill.png"
+  },
+  {
+    "id": "time-travel",
+    "title": "Time Travel",
+    "description": "Experiment freely with Git-backed rollback handled by Agent Zero. Inspect a snapshot, travel back, and keep working.",
+    "mediaLabel": "Agent Zero Time Travel interface with snapshots and diffs.",
+    "media": "timetravel.png"
+  },
+  {
+    "id": "host-access",
+    "title": "Your Browser and Computer",
+    "description": "Launcher Host access can connect local files, your browser, and Computer Use when you enable it for an Instance.",
+    "mediaLabel": "Launcher Host access connected to the user's browser and computer.",
+    "media": "computer-use-poster.png"
+  }
+]

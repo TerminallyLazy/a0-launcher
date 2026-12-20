@@ -74,7 +74,7 @@ async function run() {
     });
     const [code, signal] = await once(child, 'close');
     assert.equal(code, 0, 'Native Launcher failed (' + (signal || code) +
-      ') after ' + pages.length + ' page loads and ' + probes.length + ' session probes');
+      ') after ' + logins + ' logins, ' + pages.length + ' page loads and ' + probes.length + ' session probes');
     assert.equal(logins, 1, 'Expected exactly one synthetic login');
     assert.deepEqual(pages, [['/', false], ['/signed-in', true], ['/ui/index', true]],
       'Unexpected splash, reload or session');

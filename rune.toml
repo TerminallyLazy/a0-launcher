@@ -1,4 +1,4 @@
 [dev]
-patch = ["src/view.rs", "src/ui/**/*.rs"]
+patch = ["src/view.rs", "src/native/**/*.rs"]
 features = []
 bin = "a0-launcher"

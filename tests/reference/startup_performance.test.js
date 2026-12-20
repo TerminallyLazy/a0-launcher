@@ -12,8 +12,15 @@ const os = require('node:os');
 test('the reference worker opens local content, scopes calls by window and shuts down on EOF', {
   timeout: 15000
 }, async t => {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'rune-service-'));
-  const root = path.resolve(__dirname, '..', '..');
+  // A distinct, disposable legacy tree makes falling back to the shipped
+  // native assets observable even after retiring the HTML interface.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rune-service-'));
+  const root = path.join(dir, 'reference');
+  const profile = path.join(dir, 'profile');
+  await fs.mkdir(profile);
+  await fs.mkdir(path.join(root, 'app'), { recursive: true });
+  await fs.writeFile(path.join(root, 'app', 'index.html'), '<h1>fixture</h1>');
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ version: '1.11' }));
   const child = spawn(process.execPath, [path.join(__dirname, 'main.js')], {
     cwd: profile,
     env: {
@@ -30,7 +37,7 @@ test('the reference worker opens local content, scopes calls by window and shuts
   t.after(async () => {
     if (child.exitCode == null) child.kill();
     await closed;
-    await fs.rm(profile, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
   });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const read = async () => JSON.parse((await lines.next()).value);

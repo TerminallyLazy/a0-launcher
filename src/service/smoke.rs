@@ -55,10 +55,6 @@ impl Service {
     }
     pub(super) async fn report(&self, surface: &str, body: Value) -> Result<Value> {
         ensure!(self.smoke);
-        if body["viewport"] == true {
-            ensure!(surface == "main");
-            return self.native("smoke.viewport", Value::Null).await;
-        }
         // Exercise mixed local/remote cards and the setup walkthrough through
         // the same event and sanitization paths as a normal inventory refresh.
         // These display-only examples never become resolvable service targets.
@@ -82,11 +78,10 @@ impl Service {
             if tab["canReload"] != true || (surface != "main" && surface != id) {
                 return Ok(json!(false));
             }
-            if cfg!(target_os = "macos")
-                && self
-                    .native("smoke.ownsTab", json!({"id":id,"surface":surface}))
-                    .await?
-                    != true
+            if self
+                .native("smoke.ownsTab", json!({"id":id,"surface":surface}))
+                .await?
+                != true
             {
                 return Ok(json!(false));
             }

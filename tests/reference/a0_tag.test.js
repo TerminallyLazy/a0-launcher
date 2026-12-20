@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
@@ -800,43 +799,10 @@ test('Wayland progress uses a bounded notification without opening or focusing a
   assert.deepEqual(native.calls, []);
 });
 
-test('overlay accepts only its two exact shell intents and renders model text via textContent', () => {
+// The native result, composer and literal model text are rendered in tests/native/tag.rs.
+test('overlay accepts only its two exact shell intents', () => {
   assert.equal(parseA0TagOverlayIntent('a0-tag-overlay://copy'), 'copy');
   assert.equal(parseA0TagOverlayIntent('a0-tag-overlay://dismiss'), 'dismiss');
   assert.equal(parseA0TagOverlayIntent('a0-tag-overlay://copy?extra=1'), '');
-  const html = fs.readFileSync(path.join(__dirname, '../../shell/a0_tag_overlay.html'), 'utf8');
-  const script = fs.readFileSync(path.join(__dirname, '../../shell/a0_tag_overlay.js'), 'utf8');
-  const styles = fs.readFileSync(path.join(__dirname, '../../shell/a0_tag_overlay.css'), 'utf8');
-  assert.match(html, /Content-Security-Policy/);
-  assert.match(html, /assets\/darkSymbol\.svg/);
-  assert.match(html, /id="a0TagComposer"/);
-  assert.match(html, /Ask Agent Zero to use your computer/);
-  assert.match(html, /placeholder="Type your message here\.\.\."/);
-  assert.match(html, /<span>Profile<\/span>/);
-  assert.match(html, /id="a0TagAttachmentTrigger"/);
-  assert.match(html, /<span>Attach file<\/span>/);
-  assert.match(html, /<span>Attach folder<\/span>/);
-  assert.match(html, /drive_folder_upload/);
-  assert.match(html, /M16\.5 6v11\.5c0 2\.21/);
-  assert.match(html, /id="a0TagMicrophone"/);
-  assert.match(html, /id="a0TagMicrophoneStatus"/);
-  assert.match(html, /id="a0TagToast"/);
-  assert.doesNotMatch(html, /a0TagScope|Focused app|>Computer</);
-  assert.match(styles, /-webkit-app-region: drag/);
-  assert.match(styles, /-webkit-app-region: no-drag/);
-  assert.match(styles, /"Rubik"/);
-  assert.match(styles, /a0-tag-microphone/);
-  assert.match(styles, /align-content: center/);
-  assert.match(styles, /background: color-mix\(in srgb, var\(--color-panel\) 72%, var\(--color-background\) 28%\)/);
-  assert.match(styles, /background: #4248f1/);
-  assert.match(styles, /\.a0-tag-attachment-menu\s*\{[^}]*position: absolute;[^}]*bottom: 100%;[^}]*margin-bottom: 0\.25rem;/s);
-  assert.doesNotMatch(styles, /a0-tag-microphone\[data-active="true"\][^{]*\{[^}]*color-mix/s);
-  assert.doesNotMatch(styles, /a0-tag-scope/);
-  assert.match(script, /renderA0TagComposer/);
-  assert.match(script, /renderA0TagMicrophone/);
-  assert.match(script, /renderA0TagMicrophoneStatus/);
-  assert.match(script, /renderA0TagAttachments/);
-  assert.match(script, /message\.textContent/);
-  assert.doesNotMatch(script, /a0TagScope|scope:/);
-  assert.doesNotMatch(script, /innerHTML|ipcRenderer|require\(/);
+  assert.equal(parseA0TagOverlayIntent('a0-tag-overlay://dismiss/other'), '');
 });

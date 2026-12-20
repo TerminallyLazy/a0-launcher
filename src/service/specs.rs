@@ -23,7 +23,7 @@ const NAMES: [&str; 16] = [
     "lovelace", "newton", "noether", "pagani", "sagan", "tesla", "turing",
 ];
 
-pub(super) fn default_name() -> String {
+pub(crate) fn default_name() -> String {
     let seed = uuid::Uuid::new_v4();
     let bytes = seed.as_bytes();
     let a = usize::from(u16::from_be_bytes([bytes[0], bytes[1]])) % ADJECTIVES.len();
@@ -31,7 +31,7 @@ pub(super) fn default_name() -> String {
     format!("{}-{}", ADJECTIVES[a], NAMES[b])
 }
 
-pub(super) fn sanitize_name(input: &str, fallback: &str) -> String {
+pub(crate) fn sanitize_name(input: &str, fallback: &str) -> String {
     let mut result = String::new();
     let mut separator = false;
     for b in input.bytes().filter(|b| (b' '..=b'~').contains(b)) {

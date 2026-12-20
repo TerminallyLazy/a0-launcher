@@ -1,16 +1,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod content;
 mod credentials;
 mod dashboard;
 mod desktop;
 mod instance;
 #[cfg(target_os = "linux")]
 mod linux_microphone;
+mod native;
 mod open_path;
 mod paths;
 mod permissions;
 mod service;
+mod showcase;
 mod updater;
 mod view;
 mod worker;
@@ -161,7 +162,9 @@ struct Surface {
 
 impl Surface {
     fn element(&self, el: rune::El) -> rune::El {
-        let el = el.native_view(&self.slot);
+        // A webview is a platform child. Do not spring its live contents
+        // across the window between provisional and full-size bounds.
+        let el = el.native_view(&self.slot).instant_changes();
         // Rune sizes the X11 container, but Wry needs an explicit allocation
         // for GTK inside the foreign window. Record the backing pixels so GTK
         // can apply its own scaling independently of Rune.
@@ -180,13 +183,46 @@ impl Surface {
     #[cfg(target_os = "macos")]
     fn shares_window(&self, doc: &Document) -> bool {
         use wry::WebViewExtMacOS;
-        // A slot can be in *a* window throughout the move. Compare the
-        // actual WKWebView parents. Wry's ns_window() unwraps during transit.
-        let owner = |web: &WebView| web.webview().window();
-        matches!(
-            (self.web.as_ref().and_then(owner), doc.surface.web.as_ref().and_then(owner)),
-            (Some(child), Some(parent)) if std::ptr::eq(&*child, &*parent)
-        )
+        // The detached child remains live until it reaches the Rune parent.
+        let owner = self
+            .web
+            .as_ref()
+            .and_then(|web| web.webview().window())
+            .map(|w| w.windowNumber() as u32);
+        owner.is_some() && owner == doc.window.as_ref().and_then(WindowHandle::window_number)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn shares_window(&self, doc: &Document) -> bool {
+        use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Some(window) = doc.window.as_ref().and_then(WindowHandle::native_window) else {
+            return false;
+        };
+        let (Ok(parent), Ok(slot)) = (window.window_handle(), self.slot.window_handle()) else {
+            return false;
+        };
+        // A hidden slot can still report in_window(). Smoke probes check the
+        // actual ancestry after Rune moves the clipping window and its child.
+        match (parent.as_raw(), slot.as_raw()) {
+            #[cfg(windows)]
+            (RawWindowHandle::Win32(parent), RawWindowHandle::Win32(slot)) => {
+                use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+                // SAFETY: both HWNDs are borrowed from live Rune windows on the UI thread.
+                unsafe { IsChild(parent.hwnd.get() as _, slot.hwnd.get() as _) != 0 }
+            }
+            #[cfg(target_os = "linux")]
+            (RawWindowHandle::Xcb(parent), RawWindowHandle::Xcb(slot)) => {
+                // Wry embeds GTK in the container. Rune reparents its outer
+                // clip window, so follow both X11 links on a smoke-only connection.
+                let Ok((conn, _)) = rune_x11::connect(None) else {
+                    return false;
+                };
+                let parent_of = |id| Some(conn.query_tree(id).ok()?.reply().ok()?.parent);
+                parent_of(slot.window.get()).and_then(parent_of) == Some(parent.window.get())
+            }
+            _ => false,
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -208,7 +244,6 @@ impl Surface {
 
 #[derive(Default)]
 struct Document {
-    surface: Surface,
     window: Option<WindowHandle>,
     #[cfg(target_os = "linux")]
     on_screen: bool,
@@ -273,7 +308,7 @@ struct State {
     browser_context: Option<WebContext>,
     active: Option<(String, f32, f32)>,
     splash: view::Splash,
-    dashboard: Option<dashboard::Snapshot>,
+    ui: native::Ui,
     shortcut: Option<rune::ShortcutId>,
     closing: bool,
     project_dirty: bool,
@@ -325,6 +360,9 @@ impl State {
         for key in windows {
             self.close_window(&key);
         }
+        // Outstanding callbacks and edit buffers belong to the failed session.
+        self.ui = native::Ui::default();
+        self.active = None;
     }
 
     fn pipe(&self) -> worker::Pipe {
@@ -340,6 +378,7 @@ impl State {
         let pipe = self.pipe();
         if self.applying_update
             || self.project_dirty
+            || native::dirty(self)
             || self.smoke_pass.is_some()
             || self.splash.update["state"] != "installing"
         {
@@ -375,18 +414,7 @@ impl State {
         let action = message["action"].as_str().unwrap_or_default();
         let id = message["id"].as_u64();
         match message["type"].as_str() {
-            Some("event" | "reply") if surface != "startup" => {
-                if let Some(web) = self
-                    .documents
-                    .get(surface)
-                    .and_then(|d| d.surface.web.as_ref())
-                {
-                    // Serialize exactly one JSON argument, never interpolate script text
-                    // from a response or from a user-provided tab name.
-                    let _ = web.evaluate_script(&format!("window.__a0Receive?.({message})"));
-                }
-                false
-            }
+            Some("event" | "reply") if surface != "startup" => native::receive(self, &message),
             Some("native") => {
                 if action == "applyUpdate"
                     && let Some(id) = id
@@ -497,11 +525,12 @@ impl State {
             "startup.open" => {
                 let root = PathBuf::from(p["root"].as_str().context("Missing content path")?)
                     .canonicalize()?;
-                if !root.join("index.html").is_file() {
+                if !root.join("assets/setup-showcase/slides.json").is_file() {
                     bail!("Missing Launcher content");
                 }
                 self.root = Some(root);
-                Self::mount_after_frame(tx);
+                native::start(self);
+                tx.request_poll();
             }
             "instance.command" => {
                 let tab = self.instances.get(key).context("Instance closed")?;
@@ -551,21 +580,10 @@ impl State {
                 }
             }
             "tag.render" if key.starts_with("tag-") => {
-                let method = match p["view"].as_str() {
-                    Some("overlay") => "renderA0TagOverlay",
-                    Some("composer") => "renderA0TagComposer",
-                    Some("attachments") => "renderA0TagAttachments",
-                    Some("microphone") => "renderA0TagMicrophone",
-                    Some("microphoneStatus") => "renderA0TagMicrophoneStatus",
-                    Some("closeMenu") => "closeA0TagAttachmentMenu",
-                    _ => bail!("Invalid A0 Tag view"),
-                };
-                let web = self
-                    .documents
-                    .get(key)
-                    .and_then(|doc| doc.surface.web.as_ref())
-                    .context("A0 Tag closed")?;
-                web.evaluate_script(&format!("window.{method}?.({})", p["data"]))?;
+                if !self.documents.contains_key(key) {
+                    bail!("A0 Tag closed")
+                }
+                native::render_tag(self, key, native::txt(&p["view"]), &p["data"]);
             }
             "tag.copy" => {
                 if let Some(text) = p["text"].as_str().filter(|s| s.len() <= 64 * 1024) {
@@ -580,7 +598,6 @@ impl State {
             "confirmUpdate" => return Ok(Value::Bool(desktop::confirm_update(p))),
             "app.quit" => tx.request_quit(),
             "app.restart" => tx.request_relaunch(),
-            #[cfg(target_os = "macos")]
             "smoke.ownsTab" if self.smoke_pass.is_some() => {
                 let owner = p["surface"]
                     .as_str()
@@ -589,23 +606,6 @@ impl State {
                 return Ok(Value::Bool(
                     matches!((tab, owner), (Some(tab), Some(doc)) if tab.surface.shares_window(doc)),
                 ));
-            }
-            "smoke.viewport" if self.smoke_pass.is_some() => {
-                let handle = self
-                    .documents
-                    .get(MAIN)
-                    .and_then(|d| d.window.as_ref())
-                    .context("Launcher window unavailable")?;
-                let height = if let Some(p) = handle.placement() {
-                    f64::from(p.content_size.1) / p.scale
-                } else {
-                    // Wayland does not expose absolute window placement.
-                    let w = handle
-                        .native_window()
-                        .context("Launcher window not ready")?;
-                    f64::from(w.inner_size().height) / w.scale_factor()
-                };
-                return Ok(json!({"height": height, "tools": dashboard::TOOLS_HEIGHT}));
             }
             "smoke.finish" if self.smoke_pass.is_some() => {
                 let pass = p["ok"] == true;
@@ -656,6 +656,7 @@ impl State {
         };
         let mut spec = SharedWindowSpec::new(format!("{key}:{id}"), title, size, view::view)
             .poll(Self::poll)
+            .on_key(native::on_key)
             .on_close(Self::closed)
             .on_focus(Self::focus_changed)
             .centered();
@@ -711,49 +712,13 @@ impl State {
         (handle.key() == window).then_some(key)
     }
 
-    fn document_event(&mut self, window: &str, event: content::DocumentEvent) -> bool {
-        if self.closing || self.splash.error.is_some() {
-            return false;
-        }
-        // GTK also reports destruction on an intentional drop. Resolve the
-        // exact Rune window after queuing, even if this tab detached again.
-        let key = if window == MAIN {
-            MAIN
-        } else if let Some(key) = self.document_key(window) {
-            key
-        } else {
+    fn window_ready(&mut self, window: &str) -> bool {
+        let Some(key) = self.document_key(window) else {
             return false;
         };
-        let Some(doc) = self.documents.get_mut(key) else {
+        let Some(doc) = self.documents.get_mut(key).filter(|d| d.opening.is_some()) else {
             return false;
         };
-        if let content::DocumentEvent::Dashboard(snapshot) = event {
-            if key != MAIN || self.dashboard.as_ref() == Some(&snapshot) {
-                return false;
-            }
-            // Keep the HTML header and navigation available until the matching
-            // native controls have a complete snapshot for this main document.
-            if (self.dashboard.is_none()
-                || (snapshot.tools_ready()
-                    && !self
-                        .dashboard
-                        .as_ref()
-                        .is_some_and(dashboard::Snapshot::tools_ready)))
-                && let Some(web) = doc.surface.web.as_ref()
-            {
-                dashboard::acknowledge(web, snapshot.tools_ready());
-            }
-            self.dashboard = Some(snapshot);
-            return true;
-        }
-        if matches!(event, content::DocumentEvent::Terminated) {
-            if key == MAIN {
-                self.fail("The Launcher interface stopped. Reopen Launcher to continue.");
-            } else if let Some(window) = self.window_ended(key) {
-                window.close();
-            }
-            return true;
-        }
         if let Some((id, _)) = doc.opening.take() {
             if let Some(tab) = self.instances.get_mut(key) {
                 // Keep the live view attached until its new header is ready.
@@ -768,6 +733,7 @@ impl State {
 
     fn remove_document(&mut self, key: &str) -> Option<Document> {
         let mut doc = self.documents.remove(key)?;
+        native::removed(self, key);
         if let Some((id, _)) = doc.opening {
             self.pipe()
                 .reply(Some(id), Err("Could not open the new window.".into()));
@@ -818,15 +784,8 @@ impl State {
     }
 
     fn focus(&self, key: &str) {
-        if let Some(doc) = self.documents.get(key) {
-            if let Some(window) = &doc.window {
-                window.open();
-            }
-            if doc.surface.slot.in_window()
-                && let Some(web) = &doc.surface.web
-            {
-                let _ = web.focus();
-            }
+        if let Some(window) = self.documents.get(key).and_then(|doc| doc.window.as_ref()) {
+            window.open();
         }
     }
 
@@ -900,9 +859,10 @@ impl State {
     }
 
     fn mount(&mut self, tx: &mut Tx) -> Result<bool> {
-        let Some(root) = &self.root else {
+        let Some(_) = &self.root else {
             return Ok(false);
         };
+        #[cfg(target_os = "linux")]
         let resources = self.resources.as_ref().unwrap();
         let pipe = self.pipe();
         let mut pending = false;
@@ -916,43 +876,6 @@ impl State {
                 }
                 tx.wake_after(deadline.saturating_duration_since(Instant::now()));
             }
-            if doc.surface.web.is_some() {
-                continue;
-            }
-            if !doc.surface.slot.in_window() {
-                pending |= tx.window_visible();
-                continue;
-            }
-            let assets = if key.starts_with("tag-") {
-                &resources.root
-            } else {
-                root
-            };
-            let app = self.app.clone().unwrap();
-            let window = doc
-                .window
-                .as_ref()
-                .context("Missing Launcher window")?
-                .key()
-                .to_owned();
-            let created = content::create(
-                browser_builder(&mut self.browser_context),
-                &doc.surface.slot,
-                key,
-                assets,
-                pipe.clone(),
-                resources.smoke,
-                move |event| {
-                    let window = window.clone();
-                    app.update_if(move |state, _| state.document_event(&window, event));
-                },
-            );
-            match created {
-                Ok(web) => doc.surface.web = Some(web),
-                Err(error) if key == MAIN => return Err(error),
-                Err(_) => failed.push(key.clone()),
-            }
-            changed = true;
         }
         for (key, tab) in &mut self.instances {
             // The macOS CPU painter moves the browser without a Metal
@@ -1016,9 +939,6 @@ impl State {
         }
         #[cfg(target_os = "linux")]
         {
-            for doc in self.documents.values_mut() {
-                doc.surface.resize()?;
-            }
             for tab in self.instances.values_mut() {
                 tab.surface.resize()?;
             }
@@ -1031,6 +951,27 @@ impl State {
             tx.wake_after(Duration::from_millis(16));
         }
         Ok(changed)
+    }
+
+    // Rendering and OS consent must agree before any queued platform event
+    // runs. A worker round trip must not briefly authorize a hidden page.
+    fn instance_origin(&self, owner: &str, id: &str, tab: &Instance) -> Option<(f32, f32)> {
+        if native::blocking(self, owner)
+            || native::dragging(self, owner)
+            || self.splash.update["state"] == "installing"
+        {
+            return None;
+        }
+        if tab.detached {
+            return (owner == id && tab.visible).then_some((0., native::strip_height(self, owner)));
+        }
+        if owner != MAIN || native::active(self) != id {
+            return None;
+        }
+        self.active
+            .as_ref()
+            .filter(|(key, _, _)| key == id)
+            .map(|(_, x, y)| (*x, *y))
     }
 
     fn poll(s: &mut Self, _: f64, tx: &mut Tx) -> bool {
@@ -1046,13 +987,11 @@ impl State {
                 doc.on_screen = tx.window_visible();
             }
             for (id, tab) in &s.instances {
-                let (owner, shown) = if tab.detached {
-                    (id.as_str(), tab.visible)
-                } else {
-                    (MAIN, s.active.as_ref().is_some_and(|(key, _, _)| key == id))
-                };
-                tab.microphone
-                    .visible(shown && s.documents.get(owner).is_some_and(|doc| doc.on_screen));
+                let owner = if tab.detached { id.as_str() } else { MAIN };
+                tab.microphone.visible(
+                    s.instance_origin(owner, id, tab).is_some()
+                        && s.documents.get(owner).is_some_and(|doc| doc.on_screen),
+                );
             }
             for _ in 0..64 {
                 if !gtk::events_pending() {
@@ -1075,7 +1014,7 @@ impl State {
         }
         if let Some(deadline) = s.deadline {
             if Instant::now() >= deadline || s.splash.error.is_some() {
-                eprintln!("[smoke] timed out or startup failed");
+                native::report_timeout(s, tx);
                 tx.request_quit();
                 return false;
             }
@@ -1083,8 +1022,10 @@ impl State {
         }
         #[cfg(not(target_os = "macos"))]
         s.present_returning(tx);
+        let window_changed = tx.window_key().is_some_and(|window| s.window_ready(window));
+        let ui_changed = native::poll(s, tx);
         match s.mount(tx) {
-            Ok(changed) => changed,
+            Ok(changed) => changed || ui_changed || window_changed,
             Err(error) => {
                 s.fail(&format!("Cannot open the Launcher interface. {error}"));
                 true
@@ -1143,6 +1084,7 @@ fn main() {
     let spec = AppSpec {
         min_size: Some((800.0, 600.0)),
         poll: Some(State::poll),
+        on_key: Some(native::on_key),
         setup: Some(view::setup),
         ..AppSpec::new(TITLE, (1280.0, 800.0), State::default, view::view)
     };
@@ -1183,7 +1125,10 @@ fn main() {
             tx.cancel_quit();
             return rune::QuitResponse::Defer;
         }
-        if s.project_dirty && s.splash.error.is_none() && !desktop::confirm_discard() {
+        if (s.project_dirty || native::dirty(s))
+            && s.splash.error.is_none()
+            && !desktop::confirm_discard()
+        {
             s.pipe()
                 .send(json!({"type":"event", "action":"app.quitCancelled"}));
             tx.cancel_quit();
@@ -1208,9 +1153,18 @@ fn main() {
 }
 
 #[cfg(test)]
+#[path = "../tests/native/dashboard.rs"]
+mod native_dashboard_tests;
+#[cfg(test)]
+#[path = "../tests/native/tabs.rs"]
+mod native_tab_tests;
+#[cfg(test)]
+#[path = "../tests/native/tag.rs"]
+mod native_tag_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use content::DocumentEvent;
 
     #[test]
     fn covered_windows_do_not_time_out_new_slots_before_reveal() {
@@ -1243,8 +1197,7 @@ mod tests {
         );
 
         let retired = "instance-tab-1:2";
-        assert!(!state.document_event(retired, DocumentEvent::Ready));
-        assert!(!state.document_event(retired, DocumentEvent::Terminated));
+        assert!(!state.window_ready(retired));
         assert_eq!(state.document_key("instance-tab-1:3"), Some(tab));
         assert!(!state.instances[tab].detached);
         assert_eq!(state.documents[tab].opening.unwrap().0, 3);
@@ -1262,9 +1215,14 @@ mod tests {
             )
             .unwrap();
 
-        assert!(state.document_event(MAIN, DocumentEvent::Terminated));
+        state.ui.modal = "inventory.remote".into();
+        state.ui.tabs = json!({"activeTabId":"instance-tab-1"});
+        state.active = Some(("instance-tab-1".into(), 0., 47.));
+        state.fail("Worker exited");
+        assert!(state.active.is_none() && native::active(&state).is_empty());
+        assert!(state.ui.modal.is_empty());
         assert!(state.splash.error.is_some());
         assert!(state.documents.is_empty() && state.instances.is_empty());
-        assert!(!state.document_event(MAIN, DocumentEvent::Ready));
+        assert!(!state.window_ready(MAIN));
     }
 }

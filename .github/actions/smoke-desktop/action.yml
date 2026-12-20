@@ -1,5 +1,5 @@
 name: Smoke test Rune desktop
-description: Exercise the native WebViews against an isolated local fixture
+description: Exercise native Rune windows and isolated Instance browsers
 inputs:
   bundle:
     description: Desktop output directory, or empty for the debug build

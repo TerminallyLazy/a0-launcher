@@ -69,7 +69,7 @@ pub(super) fn version(value: &str) -> Result<Version> {
     };
     Ok(Version::parse(&normalized)?)
 }
-fn tag(value: &str) -> Result<String> {
+pub(crate) fn tag(value: &str) -> Result<String> {
     let v = version(value)?;
     Ok(if v.patch == 0 {
         format!("v{}.{}", v.major, v.minor)

@@ -108,7 +108,7 @@ fn copy_identity(out: &mut Value, input: &Value, prefix: bool) {
     }
 }
 
-pub(super) fn instance(input: &Value, remote: bool) -> Option<Value> {
+pub(crate) fn instance(input: &Value, remote: bool) -> Option<Value> {
     let mut out = if remote {
         if !has(input, "id name") || auth::http(text(&input["url"])).is_none() {
             return None;

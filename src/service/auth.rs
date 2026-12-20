@@ -24,7 +24,7 @@ pub(super) fn http(value: &str) -> Option<Url> {
 pub(super) fn local(url: &Url) -> bool {
     matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
-pub(super) fn same(origin: &str, address: &str) -> bool {
+pub(crate) fn same(origin: &str, address: &str) -> bool {
     http(origin)
         .zip(http(address))
         .is_some_and(|(a, b)| a.origin() == b.origin())

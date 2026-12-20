@@ -27,6 +27,8 @@ env:
 jobs:
   bundle:
     runs-on: ubuntu-24.04
+    outputs:
+      source_commit: ${{ steps.identity.outputs.commit }}
 
     steps:
       - name: Select only a version tag or main
@@ -44,13 +46,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.source.outputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the tag still points at the executable source
-        if: inputs.source_commit != ''
+      - name: Verify the tagged commit belongs to main
+        id: identity
+        if: env.RELEASE_TAG != ''
         env:
           RELEASE_COMMIT: ${{ inputs.source_commit }}
-        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        run: |
+          commit="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          test "$(git rev-parse HEAD)" = "$commit"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          if [[ -n "$RELEASE_COMMIT" ]]; then
+            test "$commit" = "$RELEASE_COMMIT"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -58,71 +69,19 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
 
-      - name: Bundle app content to JSON
+      - name: Match the canonical release tag to the tagged package
+        if: env.RELEASE_TAG != ''
         run: |
-          node << 'EOF'
-          const fs = require('fs');
-          const path = require('path');
-
-          const APP_DIR = './app';
-          const OUTPUT_FILE = './content.json';
-
-          const TEXT_EXTENSIONS = new Set([
-            '.html', '.htm',
-            '.css',
-            '.js', '.mjs', '.cjs',
-            '.json', '.map',
-            '.svg', '.xml',
-            '.md', '.txt',
-            '.yml', '.yaml',
-          ]);
-
-          function isTextFile(relativePath) {
-            const ext = path.extname(relativePath).toLowerCase();
-            return TEXT_EXTENSIONS.has(ext);
+          node <<'NODE'
+          const { parseReleaseVersion } = require('./packaging/scripts/release-version');
+          const version = parseReleaseVersion(require('./package.json').version);
+          if (!version || process.env.RELEASE_TAG !== 'v' + version.releaseVersion) {
+            throw new Error('Expected the canonical release tag for the checked-out package version.');
           }
+          NODE
 
-          function getAllFiles(dir, baseDir = dir) {
-            const files = {};
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
-
-            for (const entry of entries) {
-              const fullPath = path.join(dir, entry.name);
-              const relativePath = path.relative(baseDir, fullPath);
-              if (entry.name.startsWith('.') || entry.name === 'AGENTS.md' || /\.test\.[cm]?js$/u.test(entry.name)) continue;
-              if (entry.isSymbolicLink()) throw new Error('Refusing content symlink: ' + relativePath);
-
-              if (entry.isDirectory()) {
-                Object.assign(files, getAllFiles(fullPath, baseDir));
-              } else {
-                const buffer = fs.readFileSync(fullPath);
-                if (isTextFile(relativePath)) {
-                  files[relativePath] = { encoding: 'utf8', data: buffer.toString('utf8') };
-                } else {
-                  files[relativePath] = { encoding: 'base64', data: buffer.toString('base64') };
-                }
-              }
-            }
-
-            return files;
-          }
-
-          const files = getAllFiles(APP_DIR);
-          if (!files['index.html'] || !files['docker_manager.js']) throw new Error('Missing required Launcher content.');
-          const bundle = {
-            release_tag: process.env.RELEASE_TAG || undefined,
-            bundled_at: new Date().toISOString(),
-            file_count: Object.keys(files).length,
-            files: files
-          };
-
-          const json = JSON.stringify(bundle, null, 2);
-          if (bundle.file_count > 4096 || Buffer.byteLength(json) > 48 * 1024 * 1024) {
-            throw new Error('Bundle exceeds Launcher content limits.');
-          }
-          fs.writeFileSync(OUTPUT_FILE, json, 'utf8');
-          console.log(`Bundled ${bundle.file_count} files into ${OUTPUT_FILE}`);
-          EOF
+      - name: Bundle native setup content
+        run: node packaging/scripts/showcase.js
 
       - name: Upload content artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -147,4 +106,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$RELEASE_TAG" content.json --clobber
+          RELEASE_COMMIT: ${{ needs.bundle.outputs.source_commit }}
+        run: |
+          test -n "$RELEASE_COMMIT"
+          current="$(gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$RELEASE_TAG" --jq .sha)"
+          test "$current" = "$RELEASE_COMMIT"
+          base="$(gh api "repos/$GH_REPO/compare/$RELEASE_COMMIT...main" --jq .merge_base_commit.sha)"
+          test "$base" = "$RELEASE_COMMIT"
+          jq -e --arg tag "$RELEASE_TAG" '.release_tag == $tag' content.json >/dev/null
+          gh release upload "$RELEASE_TAG" content.json --clobber

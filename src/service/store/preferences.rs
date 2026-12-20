@@ -102,7 +102,7 @@ pub fn normalize_storage_preferences(value: &Value) -> Value {
     })
 }
 
-pub(in crate::service) fn instance_defaults(value: &Value) -> Value {
+pub(crate) fn instance_defaults(value: &Value) -> Value {
     let mut models = json!({});
     for (id, fallback) in [
         ("Main", "openrouter"),

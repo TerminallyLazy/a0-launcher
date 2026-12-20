@@ -14,6 +14,7 @@ mod dispatch;
 mod engine;
 mod health;
 mod host_access;
+pub(crate) use host_access::normalize_host_access_instance;
 mod images;
 mod inventory;
 #[cfg(target_os = "linux")]
@@ -29,9 +30,22 @@ mod protocol;
 mod registry;
 mod replacement;
 mod runtime;
+pub(crate) use runtime::step_patch as runtime_steps;
 mod settings;
 mod specs;
 mod store;
+
+// Both native forms and the worker validate against the same policy.
+// The service still validates each request independently at dispatch.
+pub(crate) use auth::same as same_origin;
+pub(crate) use dashboard::instance as public_instance;
+pub(crate) use projects::MAX_BYTES as PROJECT_FILE_LIMIT;
+pub(crate) use releases::tag as launcher_tag;
+pub(crate) use specs::{default_name, sanitize_name};
+pub(crate) use store::{instance_defaults, normalize_remote_instance_url, pause_remote_access};
+pub(crate) fn validate_activation(body: &Value) -> Result<()> {
+    specs::activation(body).map(drop)
+}
 #[cfg(windows)]
 mod windows;
 mod workspace;

@@ -11,7 +11,8 @@ workflow in .github/workflows/build.yml.
 - scripts/desktop-builder.js validates the native toolchain, compiles the locked
   Cargo target, invokes Rune, then runs the platform installer tools.
 - scripts/tooling.js runs build tools and locates NSIS.
-- scripts/desktop-resources.js stages and verifies static browser resources.
+- scripts/desktop-resources.js stages and verifies the minimal data bundle.
+- scripts/showcase.js validates and packages the same-version guide for both local builds and GitHub Actions.
 - scripts/bundle-receipt.js verifies Rune receipts and generates update metadata.
 - scripts/host-package.js and the platform entry points own the local CLI.
 - scripts/release-version.js normalizes release tags.
@@ -35,15 +36,15 @@ another architecture without starting a build.
     npm run desktop:dist:linux -- --dry-run --arch x64
 
 Keep output in dist/desktop/<platform>/<arch>/. The launcher
-resource directory contains LICENSE, minimal package identity, the static app,
-build information, the icon and the three A0 Tag overlay assets. The desktop
+resource directory contains LICENSE, minimal package identity, build metadata,
+the icon, the guide manifest and six PNGs. The desktop
 executable also runs the private Rust service. Reject any Node executable,
 modules, service scripts, development tools or links. The resource directory’s
 parent is Contents/Resources on macOS, usr/share/a0-launcher on Linux and
 the executable directory on Windows. Keep src/worker.rs synchronized. Verify
 resources twice, in staging and in the assembled bundle, without starting
-Docker, the A0 CLI or a real user profile. Require the dashboard entry point,
-UI framework and Rune sidebar module to be nonempty. Resolve the publisher
+Docker, the A0 CLI or a real user profile. Require exactly the allowlisted data files.
+Reject UI scripts, HTML and extra assets. Resolve the publisher
 through scripts/write-build-info.js when planning the build. Reject missing
 or stale repository metadata at both verification stages.
 

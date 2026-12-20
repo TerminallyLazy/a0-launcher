@@ -136,10 +136,13 @@ test('Instance key observer accepts only trusted shortcuts in the intended top f
     ipc: { postMessage: value => messages.push(JSON.parse(value)) }
   };
   const location = { origin: 'https://example.test' };
-  const script = new vm.Script('(' + source + ')(location.origin, "key", true)');
+  const script = new vm.Script('(' + source + ')("https://example.test", "key", true)');
   script.runInNewContext({ window, location });
   assert.equal(listeners.keydown, undefined);
   window.top = window;
+  script.runInNewContext({ window, location: { origin: 'https://other.test' } });
+  assert.equal(listeners.keydown, undefined);
+  assert.equal(Object.hasOwn(window, '__a0ShortcutLimit'), false);
   const document = { readyState: 'loading' };
   let replaceSplash;
   const context = vm.createContext({
@@ -186,7 +189,9 @@ test('Instance key observer accepts only trusted shortcuts in the intended top f
   assert.equal(press('+', { metaKey: true }), false);
   assert.deepEqual(messages.map(message => message.key), ['2', 'Tab', 'F5', '+']);
   assert.ok(messages.every(message => message.type === 'shortcut' && message.eventKey === 'key'));
-  assert.equal(window.dockerManagerAPI, undefined);
+  for (const name of ['dockerManagerAPI', 'launcherAPI', 'electronAPI', 'require', '__a0Receive']) {
+    assert.equal(Object.hasOwn(window, name), false, name);
+  }
 });
 
 test('shortcut filtering updates only on eligibility changes and new documents', async t => {

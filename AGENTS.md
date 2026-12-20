@@ -36,11 +36,11 @@ Architecture contracts:
 
 - First-run onboarding starts with local/remote choices and persists local intent and completion in Docker Manager state. Completed users never receive automatic onboarding again; unavailable runtimes use explicit Runtime Setup recovery. First-image download/extraction may use background progress.
 
-- `app/` is the static renderer/content layer.
-- The native Rune dashboard owns the main window’s navigation, health counts, refresh, update controls, resource links and the Instances toolbar. On macOS, respect reduced transparency and increased contrast when rendering native glass. Keep the browser-based dashboard usable until Rune acknowledges the main document’s presentation snapshot. Reuse the same named actions, avoid duplicate chrome, and give an open Instance the full window width.
+- `app/assets/` contains the original logo artwork and the setup guide. The two SVGs compile into the binary. Only the six guide images and their manifest can change through a same-version content update.
+- Rune draws the entire Launcher. Keep tabs, menus, dialogs, forms, onboarding, A0 Tag, the project editor and progress in `src/native/`. `src/dashboard.rs` owns navigation and the Instances toolbar. Give an open Instance the full width. Respect reduced transparency and increased contrast on macOS. Keep the title bar opaque.
 - `src/` owns Rune, native services and platform webviews. The same executable runs the private Rust service in `src/service/` over bounded standard streams. Keep service mode independent of the GPU and desktop event loop.
-- `src/service/` owns Docker Manager, Docker Engine and Registry clients, profile persistence, runtime setup, Host access, A0 Tag and update policy. `shell/` holds the restricted page bridge, observer, icons and static overlay.
-- Renderer code requests an intent. Validate the owning window in the host and the exact target again in the service. Restrict Engine access to service code.
+- `src/service/` owns Docker Manager, Docker Engine and Registry clients, profile persistence, runtime setup, Host access, A0 Tag and update policy. `shell/` contains icons, generated publisher metadata and the observer for isolated Instance pages.
+- Only Rust UI code may send Launcher intents. Bind callbacks to the originating window and request ID. Check the exact target again in the service. Keep Engine access in the service.
 - Ship no Node executable, npm modules, JavaScript backend or test fixtures. Node.js is a development and packaging tool. The old service under `tests/reference/` supplies compatibility examples and test data only.
 - Create/Add Instance keeps sign-in visible. New local preferences enable Host access by default, with file read, file write, commands, and Computer Use selected. New remote Instances always start Host access off and require an explicit switch-on and local folder choice (or saved folder default). Saved defaults and per-Instance choices remain authoritative; existing unconfigured Instances do not acquire access. Browser remains opt-in. Remote Computer Use also remains opt-in; OS permission setup is still required where applicable. The visible master switch and host folder are reviewed as part of Create/Add, and access starts only with an open Instance surface.
 - Launcher Host access is an outbound, tab-leased `a0 gateway` child supervised by the Launcher worker. It is not an inbound app server or background daemon: closing the owning tab or detached window, destroyed web contents, and app cleanup end the lease. Detaching transfers the same lease, while Launcher-home selection and in-tab reload keep it alive. Disconnect suppresses that lease until the user reconnects from the Launcher Host access modal or closes it. Agent Zero pages expose no Host access menu or Launcher bridge.
@@ -58,21 +58,21 @@ Runtime and release contracts:
 - The examples use Bash on Linux. Use the native toolchain on each target OS.
 - Use Linux paths and commands in examples.
 - Do not assume Windows-only paths such as `.\.venv\Scripts\python`; use Linux virtualenv paths like `./.venv/bin/python`.
-- `npm start` from the repository root uses local app contents. For explicit local-content selection, use:
+- `npm start` uses the local walkthrough assets. To select those assets from another local checkout during development, run
 
 ```bash
 A0_LAUNCHER_LOCAL_REPO=. npm start
 ```
 
-- Use the original two-line `app/assets/a0-fullDark.svg` wordmark in both the native sidebar and HTML header. Keep the header free of version text. Read the public Launcher version from `package.json` in the worker and pass it through the named metadata API.
+- Keep the upstream two-line `app/assets/a0-fullDark.svg` wordmark in the native sidebar. Keep version text out of the header. Read the public version from `package.json` in the worker.
 - Keep `package.json` and the root entries in `package-lock.json` aligned with the current two-segment release line, such as `1.2`, so local `npm start` runs do not show stale metadata.
-- Packaged builds select the publisher from build metadata. Use the bundled interface offline or verified `content.json` from the matching stable release of the same repository and version. Never execute arbitrary working-directory content in a packaged build.
+- Package the intended publisher in build metadata. Use the bundled guide offline or verified `content.json` from that publisher’s same-version stable release. Never run code from an update archive or load UI files from a packaged app’s working directory.
 - One GitHub lookup feeds both startup checks. Rune owns the startup view, confirmation and platform update handoff. Require explicit download, then installation consent. Verify exact release asset identity, size and digest before installation. A CLI maintenance error must not block a Launcher update.
-- Do not hold ordinary startup for decorative delay. The first renderer state should rebuild live local Docker data from normal remote caches, then refresh remote metadata fully in the background when the cached catalog predates that launch; explicit Refresh remains a forced freshness check.
+- Do not hold ordinary startup for decorative delay. The first native snapshot should rebuild live local Docker data from normal remote caches, then refresh remote metadata fully in the background when the cached catalog predates that launch; explicit Refresh remains a forced freshness check.
 - Keep the native version in sync with the packaging command, including `--version` on Unix. Rune must be able to probe a staged AppImage before desktop initialization. Never start a worker or change application state to answer a version query.
-- The trusted document retains `window.space` update diagnostics. A requested version selects a verified GitHub asset and installation still requires native confirmation.
+- Advanced → Diagnostics includes the Launcher version and verified reinstall flow. Validate a requested version and require separate download and install confirmation.
 - `A0_LAUNCHER_GITHUB_REPO` selects a fork during build or development. Packaging must record the intended repository in `shell/build-info.json`.
-- `A0_LAUNCHER_LOCAL_REPO` selects a local UI checkout during development. The retired `A0_LAUNCHER_USE_LOCAL_CONTENT` flag is ignored. Use `npm run test:smoke` for an isolated launch.
+- `A0_LAUNCHER_LOCAL_REPO` selects a development checkout for local resources. Ignore the retired `A0_LAUNCHER_USE_LOCAL_CONTENT` flag. Use `npm run test:smoke` for an isolated launch.
 - Docker images default to `agent0ai/agent-zero`.
 - Normal Create local Instance pickers list only Agent Zero releases and local Agent Zero builds. Arbitrary Docker images belong to the Advanced developer flow and must not appear as normal versions or setup choices.
 - Advanced Developer is a file-first Docker workspace. It may open bounded project-root Dockerfiles, Compose YAML, `.dockerignore`, and `.env.example` files; edit them through the bundled code editor; save or export them through named shell-owned file intents; and run only fixed Validate, Build, Up, Stop, Logs, and Down actions against the selected Docker runtime. Keep quick custom image execution as a subordinate one-off flow and never expose generic shell or Docker command execution.
@@ -124,9 +124,9 @@ https://www.agent-zero.ai/p/community/api-dashboard/
 Security and boundaries:
 
 - Docker access belongs behind IPC in `src/service/`.
-- Renderer code should call `window.dockerManagerAPI` through the preload surface.
-- Keep the trusted Launcher pages, Instance pages and A0 Tag isolated. Only the Launcher UI receives named APIs. Restrict navigation and sender identity in the native host, then authorize the exact window and target in the private worker.
-- Host gateway credentials remain shell-owned and may reach the CLI only as ephemeral environment variables. Gateway processes use the existing authenticated Agent Zero connector protocol and are capability-gated; do not add generic renderer execution IPC, inbound listeners, or a second host-tool protocol.
+- Send named worker actions through `src/native/mod.rs`. Keep each action’s authorization and payload in sync with `src/service/dispatch.rs`.
+- The only webviews belong to Agent Zero Instances. Keep them isolated from each other, Launcher and A0 Tag. Never expose the worker pipe, Launcher commands or a system API to a page.
+- Host gateway credentials remain shell-owned and may reach the CLI only as ephemeral environment variables. Gateway processes use the existing authenticated Agent Zero connector protocol and are capability-gated; do not add generic command execution IPC, inbound listeners, or a second host-tool protocol.
 
 ## Work Guidance
 
@@ -154,14 +154,14 @@ Git discipline:
 
 ## Verification
 
-Run the native host, service and process tests separately from the renderer, packaging and reference checks. Use the isolated smoke test to open two synthetic Instances without using stored credentials, a real Docker host or automatic CLI maintenance.
+Run the native UI, service and process tests separately from the build tools and historical JavaScript fixtures. Smoke opens two synthetic Instances without using stored credentials, a real Docker host or automatic CLI maintenance.
 
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-node --check shell/preload.js
-node --check app/docker_manager.js
+node --check shell/instance_observer.js
+node --check packaging/scripts/showcase.js
 npm test
 npm run check -- -- --locked
 npm run test:smoke
@@ -175,15 +175,14 @@ For changes to visible behavior, inspect the affected workflow. Keep real profil
 This index must stay exhaustive.
 
 - `/.github/AGENTS.md`: GitHub Actions release builds and content bundling.
-- `/app/AGENTS.md`: static renderer app, renderer state, assets, and component loading.
-  - `/app/a0ui/AGENTS.md`: portable Agent Zero UI framework assets and vendored browser dependencies.
-  - `/app/components/docker-manager/AGENTS.md`: Docker Manager renderer components and component store.
+- `/app/AGENTS.md` covers brand artwork and setup guide content.
 - `/docs/AGENTS.md`: supplemental user-facing documentation.
 - `/packaging/AGENTS.md` covers Rune bundles, NSIS, release staging and compatibility metadata.
 - `/scripts/AGENTS.md`: developer and build helper scripts.
-- `/src/AGENTS.md` covers native windows, view lifecycle, system services, isolation and IPC.
+- `/src/AGENTS.md` covers native windows, service lifecycle, isolation and IPC.
+  - `/src/native/AGENTS.md` covers the Rune UI, state transitions, dialogs and user actions.
   - `/src/service/AGENTS.md` covers private Rust service contracts, Docker orchestration and platform integrations.
-- `/shell/AGENTS.md` covers trusted page APIs, untrusted Instance observation and overlay assets.
+- `/shell/AGENTS.md` covers Instance observation, packaging metadata and icons.
 - `/tests/AGENTS.md` covers executable integration tests and the legacy JavaScript reference.
   - `/tests/reference/docker_adapter/AGENTS.md` records earlier Docker transport behavior.
   - `/tests/reference/docker_manager/AGENTS.md` records earlier Docker Manager behavior.

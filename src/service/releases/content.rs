@@ -1,11 +1,15 @@
-//! Cache only complete, verified same-version archives. Every launch extracts
-//! into a private new directory. Unknown formats fall back to bundled files.
-use super::{Service, assets, tag, text};
-use anyhow::{Context, Result, bail, ensure};
+//! Same-version updates contain only the native setup walkthrough. Never
+//! interpret an archive path or write executable content. Incompatible
+//! archives fall back to the previously verified data or shipped files.
+use super::{Service, assets, tag};
+use crate::showcase;
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -13,54 +17,63 @@ use std::{
 };
 
 const MAX_BUNDLE: usize = 48 * 1024 * 1024;
-fn path_ok(name: &str) -> bool {
-    !name.contains(['\\', ':', '\0'])
-        && name.split('/').all(|part| {
-            let base = part
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            !part.is_empty()
-                && !part.ends_with(['.', ' '])
-                && !matches!(base.as_str(), "con" | "prn" | "aux" | "nul")
-                && !matches!(
-                    base.as_bytes(),
-                    [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
-                )
-        })
+const DIRECTORY: &str = "assets/setup-showcase";
+const MANIFEST: &str = "slides.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    encoding: String,
+    data: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    release_tag: String,
+    file_count: usize,
+    #[serde(rename = "bundled_at")]
+    _bundled_at: Option<String>,
+    files: HashMap<String, Entry>,
+}
+
 fn extract(scratch: &Path, tag: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let bundle: Value = serde_json::from_slice(bytes)?;
-    ensure!(bundle["release_tag"] == tag);
-    let files = bundle["files"].as_object().context("Incomplete content")?;
-    ensure!(
-        files.len() <= 4096
-            && files.contains_key("index.html")
-            && files.contains_key("docker_manager.js")
-    );
+    ensure!(bytes.len() <= MAX_BUNDLE);
+    let bundle: Archive = serde_json::from_slice(bytes)?;
+    let count = 1 + showcase::FILES.len();
+    ensure!(bundle.release_tag == tag && bundle.file_count == count && bundle.files.len() == count);
     let root = tempfile::Builder::new()
-        .prefix("interface-")
+        .prefix("showcase-")
         .tempdir_in(scratch)?;
-    for (name, value) in files {
-        ensure!(path_ok(name));
-        let path = root.path().join(name);
-        fs::create_dir_all(path.parent().context("Invalid asset")?)?;
-        let mut file = fs::File::create_new(path)?;
-        if let Some(data) = value.as_str() {
-            file.write_all(data.as_bytes())?;
+    let directory = root.path().join(DIRECTORY);
+    fs::create_dir_all(&directory)?;
+    // Paths come entirely from this binary. The archive may neither choose
+    // an output path nor provide another media format under a trusted name.
+    for name in std::iter::once(MANIFEST).chain(showcase::FILES) {
+        let entry = bundle
+            .files
+            .get(&format!("{DIRECTORY}/{name}"))
+            .context("Incomplete showcase")?;
+        let mut file = fs::File::create_new(directory.join(name))?;
+        if name == MANIFEST {
+            ensure!(entry.encoding == "utf8" && entry.data.len() <= 16 * 1024);
+            file.write_all(entry.data.as_bytes())?;
         } else {
-            let data = value["data"].as_str().context("Missing data")?;
-            match text(&value["encoding"]) {
-                "utf8" => file.write_all(data.as_bytes())?,
-                "base64" => file.write_all(&STANDARD.decode(data)?)?,
-                _ => bail!("Unsupported file encoding"),
-            }
+            ensure!(
+                entry.encoding == "base64"
+                    && entry.data.len() <= (4_usize * 1024 * 1024).div_ceil(3) * 4
+            );
+            let image = STANDARD.decode(&entry.data)?;
+            ensure!(image.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"));
+            file.write_all(&image)?;
         }
     }
-    // The parent owns the scratch directory for the webview's whole lifetime.
+    // Validate before persisting or presenting any new version, including
+    // when loading the same archive from the offline cache.
+    showcase::load(root.path())?;
     Ok(root.keep())
 }
+
 fn cached(path: &Path) -> Result<(String, Vec<u8>)> {
     let file = assets::open_read(path, (MAX_BUNDLE + 64) as u64)?;
     let mut hash = [0u8; 64];
@@ -108,7 +121,10 @@ impl Service {
         candidate
             .into_iter()
             .chain(std::env::current_dir().ok())
-            .find(|p| p.join("app/index.html").is_file() && p.join("package.json").is_file())
+            .find(|p| {
+                p.join("app").join(DIRECTORY).join(MANIFEST).is_file()
+                    && p.join("package.json").is_file()
+            })
             .unwrap_or_else(|| self.root.clone())
     }
     pub(super) async fn resolve_content(
@@ -116,7 +132,10 @@ impl Service {
         release: Option<&Value>,
     ) -> Result<(PathBuf, String)> {
         let bundled = self.root.join("app");
-        if !self.packaged || self.smoke {
+        if self.smoke {
+            return Ok((bundled, "dev-local".into()));
+        }
+        if !self.packaged {
             return Ok((self.local_root().join("app"), "dev-local".into()));
         }
         let version = tag(&self.version)?;
@@ -153,30 +172,54 @@ impl Service {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn content_requires_matching_tag_and_safe_fresh_directory() {
-        let scratch = tempfile::tempdir().unwrap();
-        let mut bundle = json!({"release_tag":"v1.11","files":{
-            "index.html":"test","docker_manager.js":"ok","assets/logo":{"encoding":"base64","data":"AAE="}
-        }});
-        let root = extract(scratch.path(), "v1.11", bundle.to_string().as_bytes()).unwrap();
-        assert_eq!(fs::read(root.join("assets/logo")).unwrap(), [0, 1]);
-        assert!(extract(scratch.path(), "v1.12", bundle.to_string().as_bytes()).is_err());
-        for name in [
-            "../escape",
-            "//bad",
-            "etc/COM1.txt",
-            "/root",
-            "x/./a",
-            "C:\\x",
-            "x\\y",
-            "folder/",
-            "bare.",
-        ] {
-            assert!(!path_ok(name), "{name}");
+
+    fn archive() -> Value {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("app")
+            .join(DIRECTORY);
+        let mut files = json!({});
+        files[format!("{DIRECTORY}/{MANIFEST}")] = json!({
+            "encoding":"utf8","data":fs::read_to_string(dir.join(MANIFEST)).unwrap()
+        });
+        for name in showcase::FILES {
+            files[format!("{DIRECTORY}/{name}")] = json!({
+                "encoding":"base64","data":STANDARD.encode(fs::read(dir.join(name)).unwrap())
+            });
         }
-        bundle["files"]["../escape"] = "bad".into();
-        assert!(extract(scratch.path(), "v1.11", bundle.to_string().as_bytes()).is_err());
+        json!({"release_tag":"v1.11","file_count":showcase::FILES.len()+1,"files":files})
+    }
+
+    #[test]
+    fn only_the_complete_matching_native_showcase_is_extracted_and_cached() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let mut bundle = archive();
+        let bytes = serde_json::to_vec(&bundle)?;
+        let root = extract(scratch.path(), "v1.11", &bytes)?;
+        assert!(root.starts_with(scratch.path()));
+        assert_eq!(root.join(DIRECTORY).read_dir()?.count(), 7);
+        let file = scratch.path().join("cache/bundle");
+        let hash = hex::encode(Sha256::digest(&bytes));
+        cache(&file, &hash, &bytes)?;
+        let (stored, data) = cached(&file)?;
+        assert_eq!(stored, hash);
+        assert_ne!(extract(scratch.path(), "v1.11", &data)?, root);
+        assert!(extract(scratch.path(), "v1.12", &bytes).is_err());
+        let legacy = br#"{"release_tag":"v1.11","file_count":2,"files":{"index.html":"old","docker_manager.js":"old"}}"#;
+        assert!(extract(scratch.path(), "v1.11", legacy).is_err());
+
+        let before = scratch.path().read_dir()?.count();
+        bundle["files"]["../escape"] = json!({"encoding":"utf8","data":"bad"});
+        assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
+        bundle["files"].as_object_mut().unwrap().remove("../escape");
+        let image = format!("{DIRECTORY}/{}", showcase::FILES[0]);
+        let original = bundle["files"][&image].take();
+        bundle["files"][&image] = json!({"encoding":"base64","data":STANDARD.encode("script")});
+        assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
+        bundle["files"][&image] = original;
+        bundle["files"][format!("{DIRECTORY}/{MANIFEST}")]["data"] = "[]".into();
+        assert!(extract(scratch.path(), "v1.11", &serde_json::to_vec(&bundle)?).is_err());
+        assert_eq!(scratch.path().read_dir()?.count(), before);
         assert!(!scratch.path().join("escape").exists());
+        Ok(())
     }
 }
