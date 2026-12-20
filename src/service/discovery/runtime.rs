@@ -80,8 +80,7 @@ impl Service {
             if candidate["provider"] == "docker_desktop" {
                 // Runtime Setup rechecks Desktop installation and the actual
                 // Desktop endpoint before committing a new preference.
-                let options = json!({"targetRuntimeEndpointId":id,"mode":"docker_desktop"});
-                return Box::pin(self.provision_runtime(&options)).await;
+                return self.provision_runtime(super::super::runtime::Setup::SelectedDesktop);
             }
         }
         Err(error(

@@ -33,7 +33,9 @@ pub(super) enum Stage {
 }
 
 pub(super) fn stage(data: &Value, m: &Model) -> Stage {
-    if !m.requested && data["onboarding"] == "new" {
+    if !m.running()
+        && ((!m.requested && data["onboarding"] == "new") || (m.choosing && m.first(data)))
+    {
         Stage::Welcome
     } else if !m.running() && ready(data) {
         Stage::Ready
@@ -65,7 +67,9 @@ pub(super) fn title<'a>(data: &'a Value, m: &'a Model) -> &'a str {
 
 pub(super) fn kind(runtime: &Value) -> &'static str {
     let mode = txt(&runtime["mode"]);
-    if mode == "docker_desktop" || runtime["dockerFlavor"] == "docker_desktop" {
+    // A failed probe can name Desktop even when setup selected WSL or Colima.
+    if mode == "docker_desktop" || (mode.is_empty() && runtime["dockerFlavor"] == "docker_desktop")
+    {
         return "docker_desktop";
     }
     match mode {

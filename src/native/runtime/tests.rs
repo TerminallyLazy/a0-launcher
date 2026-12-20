@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn failed_local_setup_can_revisit_welcome_and_cancel_a_remote_draft() {
+    let mut state = State {
+        root: Some(Default::default()),
+        ..State::default()
+    };
+    state.ui.data = json!({"stateLoaded":true,"onboarding":"local","runtime":{
+        "state":"engine_stopped","mode":"wsl_engine","distro":"Work","platform":"win32",
+        "action":"start","canProvision":true,"dockerFlavor":"docker_desktop",
+        "detail":"Start the Agent Zero runtime in Work."
+    }});
+    assert_eq!(flow::kind(&state.ui.data["runtime"]), "windows_wsl");
+    assert_eq!(
+        flow::provision_label(&state.ui.data["runtime"]),
+        Some("Continue")
+    );
+    changed(&mut state);
+    let mut ui = rune::Runtime::new(
+        state,
+        |s, _| layers::overlay(s, MAIN, 800., 600.),
+        (800., 600.),
+        rune::Env::new(true, 1.),
+    );
+    ui.set_window_key(Some(MAIN));
+    ui.frame(0.);
+    ui.update(|s, _| {
+        progress(
+            s,
+            &json!({"type":"runtime_setup","opId":"one","status":"running"}),
+        );
+        assert!(!can_choose(s));
+    });
+    ui.frame(0.1);
+    assert!(ui.find("runtime-back").is_none());
+    ui.update(|s, _| {
+        progress(
+            s,
+            &json!({
+                "type":"runtime_setup","opId":"one","status":"failed","error":"Setup failed"
+            }),
+        )
+    });
+    ui.frame(0.2);
+    assert!(ui.find("runtime-back").is_some());
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|item| item.text.as_deref() == Some("Start the Agent Zero runtime in Work."))
+    );
+    ui.click("runtime-details");
+    ui.click("runtime-back");
+    // Windows needs a successful deferral before leaving the setup sheet.
+    // No worker is connected in this frame, so the first attempt must fail.
+    assert!(ui.state.ui.notice.is_some());
+    assert!(!ui.state.ui.runtime.pending);
+    assert!(ui.find("runtime-back").is_some());
+    assert!(ui.find("welcome-remote").is_none());
+    ui.update(|s, _| s.smoke_pass = Some(Default::default()));
+    ui.frame(0.3);
+    ui.click("runtime-back");
+    assert!(ui.find("welcome-remote").is_some());
+    ui.click("welcome-remote");
+    assert!(ui.find("inventory-url").is_some());
+    ui.click("close-sheet");
+    assert!(ui.find("welcome-local").is_some());
+    ui.click("welcome-local");
+    assert!(ui.find("runtime-provision").is_some());
+    assert_eq!(ui.state.ui.data["onboarding"], "local");
+}
+
+#[test]
 fn only_unfinished_empty_profiles_open_automatically() {
     let mut data = json!({"stateLoaded":true,"onboarding":"new"});
     let mut m = Model::default();

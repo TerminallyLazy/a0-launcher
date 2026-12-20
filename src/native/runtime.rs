@@ -9,6 +9,7 @@ mod view;
 #[derive(Default)]
 pub(crate) struct Model {
     requested: bool,
+    choosing: bool,
     handed_off: bool,
     expanded: bool,
     pending: bool,
@@ -67,9 +68,46 @@ pub(super) fn changed(s: &mut State) {
 }
 
 pub(super) fn open(s: &mut State) {
-    // The first remote form returns here on Cancel, before any local choice.
     s.ui.runtime.requested = s.ui.data["onboarding"] != "new" || has_instances(&s.ui.data);
     present(s);
+}
+
+pub(super) fn can_choose(s: &State) -> bool {
+    let model = &s.ui.runtime;
+    !model.running() && !model.pending && !model.requested && automatic(&s.ui.data, false)
+}
+
+// Back revisits the original choice without resetting the persisted local intent.
+pub(super) fn welcome(s: &mut State) {
+    if can_choose(s) {
+        s.ui.runtime.choosing = true;
+        s.ui.notice = None;
+        present(s);
+    }
+}
+
+fn back(s: &mut State) {
+    if !can_choose(s) || !s.ui.runtime.first(&s.ui.data) {
+        return;
+    }
+    if s.ui.data["runtime"]["platform"] != "win32" || s.smoke_pass.is_some() {
+        return welcome(s);
+    }
+    // A restart may already be scheduled, even after reopening Launcher.
+    // Wait for the worker to revoke it before offering the remote path.
+    s.ui.runtime.pending = true;
+    let epoch = s.ui.runtime.epoch;
+    call(s, "deferRuntimeSetup", json!({}), move |s, result| {
+        if s.ui.runtime.epoch != epoch {
+            return;
+        }
+        s.ui.runtime.pending = false;
+        match result {
+            Ok(v) if v["deferred"] == true => welcome(s),
+            Ok(_) => problem(s, "Could not pause Runtime Setup. Try Back again."),
+            Err(e) => problem(s, e),
+        }
+    });
 }
 
 pub(super) fn progress(s: &mut State, event: &Value) {
@@ -81,7 +119,9 @@ pub(super) fn progress(s: &mut State, event: &Value) {
         return;
     }
     model.progress = event.clone();
-    if !model.running() {
+    if model.running() {
+        model.choosing = false;
+    } else {
         model.endpoint.clear();
     }
     changed(s);
@@ -89,6 +129,12 @@ pub(super) fn progress(s: &mut State, event: &Value) {
 
 fn choose_local(s: &mut State) {
     if s.ui.runtime.pending || stage(&s.ui.data, &s.ui.runtime) != Stage::Welcome {
+        return;
+    }
+    if s.ui.runtime.first(&s.ui.data) {
+        s.ui.runtime.choosing = false;
+        s.ui.runtime.expanded = true;
+        changed(s);
         return;
     }
     s.ui.runtime.pending = true;
@@ -105,6 +151,7 @@ fn choose_local(s: &mut State) {
                     s.ui.data["onboarding"] = v["onboarding"].clone();
                 }
                 s.ui.runtime.expanded = true;
+                s.ui.runtime.choosing = false;
                 s.ui.runtime.handed_off = false;
                 changed(s);
             }
@@ -135,20 +182,25 @@ fn check_runtime(s: &mut State) {
     changed(s);
 }
 
-fn provision(s: &mut State) {
+fn provision(s: &mut State, reviewed: &Value) {
     if s.ui.busy
+        || s.ui.loading != 0
         || s.ui.runtime.pending
         || s.ui.runtime.running()
+        || s.ui.runtime.progress["status"] == "completed"
         || stage(&s.ui.data, &s.ui.runtime) != Stage::Setup
         || flow::provision_label(&s.ui.data["runtime"]).is_none()
     {
         return;
     }
+    if *reviewed != crate::service::runtime_target(&s.ui.data["runtime"]) {
+        return problem(s, "Runtime Setup changed. Review it before continuing.");
+    }
     s.ui.runtime.pending = true;
     s.ui.runtime.progress = Value::Null;
     s.ui.notice = None;
     let epoch = s.ui.runtime.epoch;
-    call(s, "provisionRuntime", json!({}), move |s, result| {
+    call(s, "provisionRuntime", reviewed.clone(), move |s, result| {
         if s.ui.runtime.epoch != epoch {
             return;
         }

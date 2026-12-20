@@ -34,7 +34,7 @@ DOX contracts:
 
 Architecture contracts:
 
-- First-run onboarding starts with local/remote choices and persists local intent and completion in Docker Manager state. Completed users never receive automatic onboarding again; unavailable runtimes use explicit Runtime Setup recovery. First-image download/extraction may use background progress.
+- First-run onboarding starts with local/remote choices and persists local intent and completion in Docker Manager state. Completed users never receive automatic onboarding again; unavailable runtimes use explicit Runtime Setup recovery. While initial local setup is idle, Back must let the user choose remote. Review the exact setup target again if discovery changes. First-image download/extraction may use background progress.
 
 - `app/assets/` contains the original logo artwork and the setup guide. The two SVGs compile into the binary. Only the six guide images and their manifest can change through a same-version content update.
 - Rune draws the entire Launcher. Keep tabs, menus, dialogs, forms, onboarding, A0 Tag, the project editor and progress in `src/native/`. `src/dashboard.rs` owns navigation and the Instances toolbar. Give an open Instance the full width. Respect reduced transparency and increased contrast on macOS. Keep the title bar opaque.

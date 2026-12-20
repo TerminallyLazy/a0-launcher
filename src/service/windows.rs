@@ -232,11 +232,11 @@ fn server_assessment(listing: Option<&str>, enabled: bool) -> Value {
 fn client_setup(enabled: bool) -> Value {
     if enabled {
         json!({"state":"not_provisioned","mode":"wsl_distribution","setupActionLabel":"Setup Agent Zero",
-            "detail":"Finish local Agent Zero runtime Setup.","manualUrl":WSL_GUIDE,
+            "detail":"Install Ubuntu 24.04 with Docker Engine in WSL for local Instances.","manualUrl":WSL_GUIDE,
             "manualCommand":"wsl.exe --install -d Ubuntu --no-launch"})
     } else {
         json!({"state":"not_provisioned","mode":"wsl_feature","setupActionLabel":"Setup Agent Zero",
-            "detail":"Local Agent Zero runtime Setup may ask for Windows approval and may require a restart.",
+            "detail":"Enable WSL for local Instances. After a restart, Launcher can install a new Ubuntu 24.04 distribution with Docker Engine.",
             "requiresAdmin":true,"requiresRestart":true,"manualCommand":INSTALL_FEATURES,"manualUrl":WSL_GUIDE})
     }
 }
@@ -294,9 +294,9 @@ async fn assess_distro(distro: &str, desktop: bool) -> Value {
     )
     .await
     {
-        "Agent Zero local runtime is ready to start."
+        format!("Connect to the Agent Zero runtime in {distro}.")
     } else {
-        "Agent Zero local runtime is installed but needs to be started."
+        format!("Start the Agent Zero runtime in {distro}.")
     };
     json!({"state":"engine_stopped","mode":"wsl_engine","distro":distro,"detail":detail})
 }

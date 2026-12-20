@@ -30,7 +30,7 @@ mod protocol;
 mod registry;
 mod replacement;
 mod runtime;
-pub(crate) use runtime::step_patch as runtime_steps;
+pub(crate) use runtime::{setup_target as runtime_target, step_patch as runtime_steps};
 mod settings;
 mod specs;
 mod store;

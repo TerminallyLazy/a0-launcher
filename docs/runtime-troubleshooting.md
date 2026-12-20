@@ -4,6 +4,8 @@ The launcher talks to a Docker-compatible runtime through a local socket. It tri
 
 When more than one usable local runtime is already available, the setup flow can ask where Agent Zero should run. If there is only one usable runtime, the launcher chooses it automatically.
 
+During first-time setup, use **Back** while setup is idle to return to the local or remote choice. You can connect to a remote Instance even if local setup failed. On Windows, Back also cancels the pending setup after a restart. It leaves installed components and existing Instances in place.
+
 ## Quick Checks
 
 Run these from a terminal when the launcher says the runtime is unavailable:
@@ -39,6 +41,8 @@ If Docker Desktop is running but the launcher still cannot connect, check that y
 ### Windows without Docker Desktop
 
 Local Setup can start an existing Docker Engine in a WSL2 distribution. The Launcher bridge requires Python 3. Automatic Engine installation requires Ubuntu or an Ubuntu-compatible distribution. It installs Python 3 and replaces conflicting Docker, containerd and runc packages with the Docker packages. Review the selected distribution before starting Setup. New distro setup downloads Canonical's Ubuntu 24.04 LTS WSL image, verifies its SHA-256 checksum, and imports it through WSL. It does not need Microsoft Store package staging or an interactive Linux-user setup. Existing Docker Desktop installations still use the normal Start Docker Desktop path.
+
+After a restart, Launcher can continue the approved WSL feature setup into a fresh Ubuntu import. If it discovers an existing distribution, review that distribution and any package changes before continuing. When the setup target changes, refresh and check the new details.
 
 Imported Ubuntu data lives under `%LOCALAPPDATA%\agent-zero\wsl\Ubuntu`, outside Launcher settings and cache. Launcher uninstall preserves that Linux runtime and its container data. An existing import folder is never overwritten; if Setup reports that folder already exists, preserve it before resolving the incomplete setup.
 

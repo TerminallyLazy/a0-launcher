@@ -208,6 +208,8 @@ fn footer(s: &State) -> El {
             true,
             dismiss,
         ));
+    } else if can_choose(s) {
+        row = row.child(button("runtime-back", "Back", Style::Quiet, true, back));
     }
     row.child(spacer())
 }
@@ -256,7 +258,7 @@ pub(super) fn setup(s: &State, w: f32) -> El {
             "Continue",
             Style::Primary,
             false,
-            provision,
+            |_| {},
         ));
     } else {
         body = body.child(
@@ -265,6 +267,11 @@ pub(super) fn setup(s: &State, w: f32) -> El {
                 .wrap()
                 .selectable(true),
         );
+        // A retry may now target a different distribution. Keep its warning
+        // visible even when the last operation's error is still on screen.
+        if failure && !txt(&runtime["detail"]).is_empty() && runtime["detail"] != event["error"] {
+            body = body.child(note(txt(&runtime["detail"])));
+        }
         if runtime["requiresAdmin"] == true || runtime["requiresRestart"] == true {
             let text = match (
                 runtime["requiresAdmin"] == true,
@@ -297,12 +304,13 @@ pub(super) fn setup(s: &State, w: f32) -> El {
             check_runtime,
         ));
         if let Some(label) = setup {
+            let reviewed = crate::service::runtime_target(runtime);
             buttons = buttons.child(button(
                 "runtime-provision",
                 label,
                 Style::Primary,
                 enabled,
-                provision,
+                move |s| provision(s, &reviewed),
             ));
         } else if let Some(url) = guide {
             buttons = buttons.child(guide_link(url));

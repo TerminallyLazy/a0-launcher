@@ -137,10 +137,10 @@ fn unavailable(s: &mut State) {
 pub(super) fn cancel_first_run(s: &mut State) -> bool {
     if s.ui.modal == "inventory.remote"
         && s.ui.inventory.form.connection.first_run
-        && s.ui.data["onboarding"] == "new"
+        && runtime::can_choose(s)
     {
         dismiss(s);
-        runtime::open(s);
+        runtime::welcome(s);
         true
     } else {
         false

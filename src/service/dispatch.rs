@@ -190,7 +190,8 @@ impl Service {
             }
             "installCli" => self.install_cli().await,
             "installDocker" => self.install_docker_desktop().await,
-            "provisionRuntime" => self.provision_runtime(&json!({})).await,
+            "provisionRuntime" => self.provision_runtime(super::runtime::Setup::reviewed(body)?),
+            "deferRuntimeSetup" if body == json!({}) => self.defer_runtime_setup().await,
             "selectRuntimeEndpoint" => self.select_runtime_endpoint(text(&body["id"]).trim()).await,
             "install" | "removeInstalledImage" => self.image_action(action, &body).await,
             "startLocalInstance"
