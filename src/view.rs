@@ -157,7 +157,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 tab.surface
                     .element(el().key(id.clone()).absolute(x, y).size(w - x, h - y)),
             );
-        } else if (tab.pending.is_some() || tab.returning) && key == MAIN {
+        } else if (tab.pending.is_some() || tab.returning.is_some()) && key == MAIN {
             // Keep a mounted main-window slot while loading or returning
             // from another window, before the renderer sends tab bounds.
             root = root.child(

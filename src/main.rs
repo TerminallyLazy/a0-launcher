@@ -196,8 +196,44 @@ impl Surface {
 struct Document {
     surface: Surface,
     window: Option<WindowHandle>,
+    #[cfg(target_os = "linux")]
+    on_screen: bool,
     picker: Option<(u64, Value)>,
     opening: Option<(u64, Instant)>,
+}
+
+struct PendingInstance {
+    request: u64,
+    data: Value,
+    deadline: Option<Instant>,
+}
+
+impl PendingInstance {
+    // A completely covered or minimized window can't present the first frame
+    // of a new native slot. Wait for reveal before charging the mount timeout.
+    fn expired(&mut self, visible: bool, now: Instant) -> bool {
+        if !visible {
+            self.deadline = None;
+            return false;
+        }
+        now >= *self
+            .deadline
+            .get_or_insert_with(|| now + Duration::from_secs(15))
+    }
+}
+
+// During reattachment the detached window can still own the browser until
+// the main window presents. Drop it after the Surface, even on tab close.
+struct ReturningWindow {
+    request: u64,
+    parent: WindowHandle,
+    armed: bool,
+}
+
+impl Drop for ReturningWindow {
+    fn drop(&mut self) {
+        self.parent.close();
+    }
 }
 
 struct Instance {
@@ -205,9 +241,9 @@ struct Instance {
     #[cfg(target_os = "linux")]
     microphone: linux_microphone::Microphone,
     origin: String,
-    pending: Option<(u64, Value)>,
+    pending: Option<PendingInstance>,
     detached: bool,
-    returning: bool,
+    returning: Option<ReturningWindow>,
     visible: bool,
 }
 
@@ -366,12 +402,23 @@ impl State {
                     }
                     return true;
                 }
+                if action == "instance.reattach"
+                    && let Some(id) = id
+                {
+                    let key = payload["id"].as_str().unwrap_or_default();
+                    if let Err(error) = self.reattach(key, id, tx) {
+                        self.pipe().reply(Some(id), Err(error.to_string()));
+                    }
+                    return true;
+                }
                 if action == "instance.create"
                     && let Some(id) = id
                 {
                     if let Err(e) = self.create_instance(id, payload) {
                         self.pipe().reply(Some(id), Err(e.to_string()));
-                    } else {
+                    } else if tx.window_visible() {
+                        // A hidden window wakes poll on reveal. Requesting a
+                        // presentation while covered would keep Rune awake.
                         Self::mount_after_frame(tx);
                     }
                     return true;
@@ -404,9 +451,13 @@ impl State {
                     .as_str()
                     .context("Missing Instance URL")?
                     .to_string(),
-                pending: Some((request, data.clone())),
+                pending: Some(PendingInstance {
+                    request,
+                    data: data.clone(),
+                    deadline: None,
+                }),
                 detached: false,
-                returning: false,
+                returning: None,
                 visible: false,
             },
         );
@@ -460,34 +511,15 @@ impl State {
                     .context("Instance closed")?
                     .visible = p["visible"] == true;
             }
-            "instance.reattach" => {
-                let tab = self.instances.get_mut(key).context("Instance closed")?;
-                if !tab.detached {
-                    bail!("Instance already attached");
-                }
-                tab.detached = false;
-                tab.returning = true;
-                // A native parent can destroy its children on close. Keep it
-                // alive until Rune has reparented this slot to the main window,
-                // even when the dashboard has not sent its new bounds yet.
-                let old_window = self.remove_document(key).and_then(|doc| doc.window);
-                let id = key.to_owned();
-                self.focus(MAIN);
-                tx.after_presented(move |state: &mut Self, _, _| {
-                    if let Some(tab) = state.instances.get_mut(&id) {
-                        tab.returning = false;
-                    }
-                    if let Some(window) = old_window {
-                        window.close();
-                    }
-                });
-            }
             "instance.close" => {
-                if let Some(tab) = self.instances.remove(key)
-                    && let Some((request, _)) = tab.pending
-                {
-                    self.pipe()
-                        .reply(Some(request), Err("Instance closed".into()));
+                if let Some(tab) = self.instances.remove(key) {
+                    let request = tab
+                        .pending
+                        .map(|open| open.request)
+                        .or_else(|| tab.returning.as_ref().map(|old| old.request));
+                    if request.is_some() {
+                        self.pipe().reply(request, Err("Instance closed".into()));
+                    }
                 }
                 self.close_window(key);
             }
@@ -552,8 +584,11 @@ impl State {
         {
             bail!("Invalid window key");
         }
-        if !tag && self.instances.get(key).context("Instance closed")?.detached {
-            bail!("Instance already detached");
+        if !tag {
+            let tab = self.instances.get(key).context("Instance closed")?;
+            if tab.detached || tab.returning.is_some() {
+                bail!("Instance is not ready to detach");
+            }
         }
         let title = if tag {
             "A0 Tag"
@@ -592,7 +627,21 @@ impl State {
                 spec = spec.open_inactive();
             }
         } else {
-            spec = spec.min_size((640., 480.));
+            spec = spec
+                .chrome(WINDOW_CHROME)
+                .min_size((640., 480.))
+                .on_close_request(|s, tx| {
+                    // An OS close may already be queued when reattachment starts.
+                    if s.instances
+                        .values()
+                        .filter_map(|tab| tab.returning.as_ref())
+                        .any(|old| Some(old.parent.key()) == tx.window_key())
+                    {
+                        CloseResponse::Defer
+                    } else {
+                        CloseResponse::Close
+                    }
+                });
         }
         let window = tx.open_shared_window(spec);
         tx.wake_after(Duration::from_secs(15));
@@ -716,6 +765,58 @@ impl State {
         }
     }
 
+    fn reattach(&mut self, key: &str, request: u64, tx: &mut Tx) -> Result<()> {
+        if !self.instances.get(key).context("Instance closed")?.detached {
+            bail!("Instance already attached");
+        }
+        let parent = self
+            .remove_document(key)
+            .and_then(|doc| doc.window)
+            .context("Missing detached window")?;
+        parent.hide();
+        let tab = self.instances.get_mut(key).unwrap();
+        tab.detached = false;
+        tab.returning = Some(ReturningWindow {
+            request,
+            parent,
+            armed: false,
+        });
+        self.focus(MAIN);
+        tx.request_poll();
+        Ok(())
+    }
+
+    fn present_returning(&mut self, tx: &mut Tx) {
+        if tx.window_key() != Some(MAIN) || !tx.window_visible() {
+            return;
+        }
+        for (key, tab) in &mut self.instances {
+            let Some(old) = tab.returning.as_mut().filter(|old| !old.armed) else {
+                continue;
+            };
+            old.armed = true;
+            let id = key.clone();
+            let request = old.request;
+            tx.after_presented(move |s: &mut Self, outcome, tx| {
+                let Some(tab) = s.instances.get_mut(&id) else {
+                    return;
+                };
+                let Some(old) = tab.returning.as_mut().filter(|old| old.request == request) else {
+                    return;
+                };
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                    tab.returning = None;
+                    s.pipe().reply(Some(request), Ok(Value::Bool(true)));
+                } else {
+                    // Rune also discards callbacks queued inside the discard
+                    // callback. Retry from the next visible main-window poll.
+                    old.armed = false;
+                    tx.wake_after(Duration::from_millis(16));
+                }
+            });
+        }
+    }
+
     fn mount_after_frame(tx: &mut Tx) {
         tx.after_presented(|s: &mut Self, _, tx| {
             if !s.closing
@@ -782,14 +883,27 @@ impl State {
             changed = true;
         }
         for (key, tab) in &mut self.instances {
-            if tab.pending.is_none() {
+            let Some(open) = tab.pending.as_mut() else {
                 continue;
-            }
+            };
             if !tab.surface.slot.in_window() {
-                pending = true;
+                if tx.window_key() == Some(MAIN) {
+                    if open.expired(tx.window_visible(), Instant::now()) {
+                        pipe.reply(
+                            Some(open.request),
+                            Err("Could not mount the Instance view.".into()),
+                        );
+                        tab.pending = None;
+                        changed = true;
+                    } else {
+                        pending |= tx.window_visible();
+                    }
+                }
                 continue;
             }
-            let (id, data) = tab.pending.take().unwrap();
+            let PendingInstance {
+                request: id, data, ..
+            } = tab.pending.take().unwrap();
             let events = pipe.clone();
             let send = Rc::new(move |event| events.event("instance.event", event));
             let result = instance::create(
@@ -817,13 +931,7 @@ impl State {
             for doc in self.documents.values_mut() {
                 doc.surface.resize()?;
             }
-            for (id, tab) in &mut self.instances {
-                let visible = if tab.detached {
-                    tab.visible
-                } else {
-                    self.active.as_ref().is_some_and(|(key, _, _)| key == id)
-                };
-                tab.microphone.visible(visible);
+            for tab in self.instances.values_mut() {
                 tab.surface.resize()?;
             }
         }
@@ -840,6 +948,24 @@ impl State {
     fn poll(s: &mut Self, _: f64, tx: &mut Tx) -> bool {
         #[cfg(target_os = "linux")]
         {
+            // Refresh consent eligibility before GTK dispatches a permission
+            // request or a response for a window that has just been hidden.
+            if let Some(doc) = s.documents.values_mut().find(|doc| {
+                doc.window
+                    .as_ref()
+                    .is_some_and(|window| Some(window.key()) == tx.window_key())
+            }) {
+                doc.on_screen = tx.window_visible();
+            }
+            for (id, tab) in &s.instances {
+                let (owner, shown) = if tab.detached {
+                    (id.as_str(), tab.visible)
+                } else {
+                    (MAIN, s.active.as_ref().is_some_and(|(key, _, _)| key == id))
+                };
+                tab.microphone
+                    .visible(shown && s.documents.get(owner).is_some_and(|doc| doc.on_screen));
+            }
             for _ in 0..64 {
                 if !gtk::events_pending() {
                     break;
@@ -867,6 +993,7 @@ impl State {
             }
             tx.wake_after(Duration::from_millis(100));
         }
+        s.present_returning(tx);
         match s.mount(tx) {
             Ok(changed) => changed,
             Err(error) => {
@@ -882,6 +1009,13 @@ fn valid_tab(id: &str) -> bool {
         .and_then(|s| s.parse::<u64>().ok())
         .is_some_and(|n| n > 0)
 }
+
+// Keep AppKit's draggable title bar and traffic lights outside the webviews.
+// Rune otherwise extends content under the controls on macOS.
+const WINDOW_CHROME: rune::Chrome = rune::Chrome {
+    full_size_content: false,
+    ..rune::Chrome::DEFAULT
+};
 
 fn main() {
     // Rune probes the replacement AppImage without a display. Reading the
@@ -911,7 +1045,7 @@ fn main() {
         setup: Some(view::setup),
         ..AppSpec::new(TITLE, (1280.0, 800.0), State::default, view::view)
     };
-    let app = App::new(spec);
+    let app = App::new(spec).chrome(WINDOW_CHROME);
     let handle = app.handle();
     let ready = handle.clone();
     app.init(move || State {
@@ -970,6 +1104,20 @@ fn main() {
 mod tests {
     use super::*;
     use content::DocumentEvent;
+
+    #[test]
+    fn covered_windows_do_not_time_out_new_slots_before_reveal() {
+        let mut open = PendingInstance {
+            request: 1,
+            data: Value::Null,
+            deadline: None,
+        };
+        let now = Instant::now();
+        assert!(!open.expired(true, now));
+        assert!(!open.expired(false, now + Duration::from_secs(10)));
+        assert!(!open.expired(true, now + Duration::from_secs(60)));
+        assert!(open.expired(true, now + Duration::from_secs(75)));
+    }
 
     #[test]
     fn retired_header_cannot_move_or_close_a_later_detach() {

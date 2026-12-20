@@ -172,13 +172,16 @@ class InstanceBrowser extends EventEmitter {
     this.#created = true;
     const ready = new Promise((resolve, reject) => { this.#load = { resolve, reject }; });
     this.#load.promise = ready;
-    this.#watchLoad();
+    // Rune may have to wait for the Launcher window to become visible before mounting.
+    if (!create) this.#watchLoad();
     const request = create
       ? this.#native.request('instance.create', {
           id: this.id, url, cookies, version, eventKey: randomBytes(16).toString('hex')
         })
       : this.#command('navigate', { url, cookies });
-    request.catch(() => {
+    request.then(() => {
+      if (create && this.#load?.promise === ready && !this.#loadTimer) this.#watchLoad();
+    }, () => {
       if (this.#load?.promise === ready) this.#failed();
     });
     return ready;
@@ -191,6 +194,7 @@ class InstanceBrowser extends EventEmitter {
 
   #settleLoad(error) {
     clearTimeout(this.#loadTimer);
+    this.#loadTimer = undefined;
     const load = this.#load;
     if (!load) return;
     this.#load = null;
@@ -235,8 +239,8 @@ class InstanceBrowser extends EventEmitter {
     switch (type) {
       case 'loading':
         if (!sameOrigin) return;
-        // A page link or reload can start a new load outside open()/navigate().
-        if (!this.#load) this.#watchLoad();
+        // Page links and reloads start their own loads. The first load can precede the create reply.
+        if (!this.#load || !this.#loadTimer) this.#watchLoad();
         this.#navigation++;
         this.#cancelTasks(new Error('Instance navigation changed.'));
         this.emit('event', { id: this.id, type, url });

@@ -8,7 +8,7 @@ const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const { InstanceBrowser } = require('./instance_browser');
 
-function transport() {
+function transport(createResult = true) {
   const events = new EventEmitter();
   const calls = [];
   return {
@@ -18,10 +18,10 @@ function transport() {
       events.on(name, listener);
       return () => events.off(name, listener);
     },
-    async request(action, data) {
+    request(action, data) {
       calls.push({ action, data });
       events.emit('request', action, data);
-      return true;
+      return Promise.resolve(action === 'instance.create' ? createResult : true);
     },
     send(id, type, payload) { events.emit('instance.event', { id, type, ...payload }); }
   };
@@ -195,6 +195,30 @@ test('shortcut filtering updates only on eligibility changes and new documents',
   assert.deepEqual(native.calls.slice(1).map(call => call.data), [2, 1, 1].map(limit => ({
     id: 'tab', action: 'shortcuts', limit
   })));
+});
+
+test('the first page gets its full load timeout after Rune mounts the Instance', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mount = Promise.withResolvers();
+  const native = transport(mount.promise);
+  const target = { kind: 'remote', instanceId: 'one', url: 'https://example.test/' };
+  const browser = new InstanceBrowser('tab', target, null, native);
+  t.after(() => browser.close());
+  const events = [];
+  browser.on('event', event => events.push(event.type));
+  const requested = once(native.events, 'request');
+  const failed = assert.rejects(browser.open(), /Could not load/);
+  assert.equal((await requested)[0], 'instance.create');
+
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(events, []);
+  mount.resolve(true);
+  await mount.promise;
+  t.mock.timers.tick(29_999);
+  assert.deepEqual(events, []);
+  t.mock.timers.tick(1);
+  await failed;
+  assert.deepEqual(events, ['failed']);
 });
 
 test('a stalled sign-in times out and a later reload failure does not leave the tab loading', async t => {
