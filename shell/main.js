@@ -1314,7 +1314,7 @@ async function openInstanceTab(target) {
   }
   const previousActiveTabId = activeInstanceTabId;
   const id = nextInstanceTabId();
-  const browser = new InstanceBrowser(id, target, SMOKE ? null : instanceCredentialsForCliTarget);
+  const browser = new InstanceBrowser(id, target, SMOKE ? smokeCredentials : instanceCredentialsForCliTarget);
   const tab = {
     id,
     key: target.key,
@@ -1397,9 +1397,11 @@ async function detachInstanceTab(id) {
     return { detached: true, tabId: id };
   }
   if (!tab.canReload) throw createTabTargetError('UI_UNAVAILABLE', 'The Instance is still loading.');
-  tab.detaching = true;
+  // WebView2 can start the header module before NavigationCompleted moves
+  // the slot. The header must await this same handoff before accepting input.
+  tab.detaching = native.request('instance.detach', { id, title: tab.title });
   try {
-    await native.request('instance.detach', { id, title: tab.title });
+    await tab.detaching;
     if (!instanceTabs.has(id)) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab closed.');
     tab.detached = true;
     tab.detachedContentVisible = true;
@@ -1409,7 +1411,7 @@ async function detachInstanceTab(id) {
     sendInstanceTabsEvent();
     return { detached: true, tabId: id };
   } finally {
-    tab.detaching = false;
+    tab.detaching = null;
   }
 }
 
@@ -3809,8 +3811,10 @@ native.handle('docker-manager:installDocker', async () => {
   }
 });
 
-native.handle('docker-manager:getInstanceTabs', async () => {
+native.handle('docker-manager:getInstanceTabs', async ({ surface }) => {
   try {
+    const tab = instanceTabs.get(surface);
+    if (tab?.detaching) await tab.detaching;
     return getInstanceTabsSnapshot();
   } catch (error) {
     return dockerManager.toErrorResponse(error);
@@ -3898,6 +3902,7 @@ native.handle('docker-manager:reattachInstanceTab', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tab = instanceTabs.get(getInstanceTabIdFromRequest(body));
+    if (tab?.detaching && tab.id === event.surface) await tab.detaching;
     if (!tab?.detached || tab.id !== event.surface) {
       throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
     }
@@ -3911,6 +3916,7 @@ native.handle('docker-manager:setDetachedInstanceContentVisible', async (event, 
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tab = instanceTabs.get(getInstanceTabIdFromRequest(body));
+    if (tab?.detaching && tab.id === event.surface) await tab.detaching;
     if (!tab?.detached || tab.id !== event.surface) {
       throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
     }
@@ -4133,13 +4139,35 @@ function smokeState() {
   return {
     onboarding: 'complete',
     dockerAvailable: false,
-    remoteInstances: [{ id: 'fixture', name: 'Rune fixture', url, health: { status: 'online' } }],
+    remoteInstances: [
+      { id: 'fixture', name: 'Rune fixture', url, health: { status: 'online' },
+        launcherCredentials: { saved: true, needsReentry: true } },
+      { id: 'second', name: 'Signed-in fixture', url: url + 'signed-in', health: { status: 'online' } }
+    ],
     versions: [], containers: [], retainedInstances: [], backgroundOperations: []
   };
 }
 
+function smokeCredentials(target) {
+  if (target.instanceId === 'second' && target.url === smokeState().remoteInstances[1].url) {
+    return { username: 'fixture', password: 'synthetic' };
+  }
+  return null;
+}
+
 if (SMOKE) {
-  native.handle('smoke.report', ({ surface }, body) => {
+  native.handle('smoke.report', async ({ surface }, body) => {
+    if (body?.probe) {
+      const tab = instanceTabs.get(body.probe);
+      if (!tab?.canReload || (surface !== 'main' && surface !== tab.id)) return false;
+      // A fixed read from a live page verifies both the embedding and the
+      // correlated result path used by Agent Zero's own page helpers.
+      const session = await tab.browser.executeJavaScript(
+        'innerWidth > 320 && innerHeight > 200 && !document.cookie.includes("session=") && ' +
+        'fetch("/session", {cache: "no-store"}).then(response => response.text())'
+      );
+      return session === (tab.instanceId === 'second' ? 'signed-in' : 'guest');
+    }
     console.error('[smoke]', surface, String(body?.step || '').slice(0, 320));
     if (typeof body?.ok === 'boolean') native.post('smoke.finish', { ok: body.ok && surface === 'main' });
   });

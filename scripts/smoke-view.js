@@ -17,6 +17,8 @@
 
   async function run() {
     const api = window.dockerManagerAPI;
+    const visible = tabId => until(() => window.__a0Smoke({ probe: tabId }),
+      'Instance lost its size, session or connection to the host');
     const id = new URLSearchParams(location.search).get('tabId');
     await report('document loaded');
     await until(() => innerWidth >= 600 && innerHeight >= 400, 'window did not fill Rune slot');
@@ -27,6 +29,7 @@
       check(rejected, 'another tab was reachable from the detached document');
       check((await api.setDetachedInstanceContentVisible(id, false)).visible === false, 'could not hide Instance');
       check((await api.setDetachedInstanceContentVisible(id, true)).visible === true, 'could not show Instance');
+      await visible(id);
       check(!errors.length, 'detached document error');
       await report('detached window rendered, permissions enforced');
       document.getElementById('detachedReattach').click();
@@ -36,14 +39,32 @@
     check((await api.getState()).remoteInstances?.[0]?.id === 'fixture', 'missing test state');
     await until(() => window.dockerManagerActions && document.body.innerText.includes('Rune fixture'),
       'missing dashboard or Instance card');
-    await report('real dashboard rendered');
+    const card = Array.from(document.querySelectorAll('.dm-card-title'))
+      .find(el => el.textContent === 'Rune fixture')?.closest('.dm-card');
+    card.querySelector('.dm-card-menu-trigger').click();
+    const configure = Array.from(card.querySelectorAll('.dm-card-menu-item'))
+      .find(el => el.lastElementChild.textContent === 'Configure');
+    configure.click();
+    const dialog = document.getElementById('remoteInstanceDialog');
+    check(dialog?.innerText.includes('Automatic sign-in paused'), 'missing legacy sign-in notice');
+    check(dialog.querySelector('#remoteAuthPassword').value === '', 'password field was populated');
+    const input = dialog.querySelector('#remoteInstanceUrl');
+    input.value = 'https://example.invalid';
+    input.dispatchEvent(new Event('input'));
+    const trust = dialog.querySelector('#remoteAllowUntrustedCertificate');
+    check(!dialog.querySelector('#remoteCertificateOptions').hidden && !trust.disabled && !trust.checked,
+      'health check certificate permission was not opt-in');
+    check(!dialog.querySelector('#remoteHostAccessConfigured').checked, 'Host access was switched on');
+    dialog.querySelector('.dm-dialog-footer [data-dialog-close]').click();
+    await until(() => !document.getElementById('remoteInstanceDialog'), 'cancel did not close Configure');
+    await report('dashboard, credential recovery and consent defaults verified');
     const target = { kind: 'remote', instanceId: 'fixture' };
     const opened = await api.openInstanceUi(target);
     check(opened?.opened, 'open failed ' + (opened?.message || ''));
     const tabId = opened.tabId;
     await until(() => document.querySelector('#dmInstanceTabViewport')?.getBoundingClientRect().height > 100,
       'missing tab viewport');
-    await pause(300);
+    await visible(tabId);
     check((await api.selectInstanceHome()).tabs[0]?.active === false, 'home selection failed');
     check((await api.openInstanceUi(target)).focusedExisting, 'did not reuse tab');
     await report('opened Instance, returned home, reused live tab');
@@ -52,10 +73,16 @@
       const tab = (await api.getInstanceTabs()).tabs[0];
       return tab?.id === tabId && !tab.detached && tab.active;
     }, 'reattach failed');
-    await pause(300);
+    await visible(tabId);
+    const second = await api.openInstanceUi({ kind: 'remote', instanceId: 'second' });
+    check(second?.opened && second.tabId !== tabId, 'second Instance did not open');
+    await visible(second.tabId);
+    await api.selectInstanceTab(tabId);
+    await visible(tabId);
+    check((await api.closeInstanceTab(second.tabId)).tabs?.length === 1, 'second tab close failed');
     check((await api.closeInstanceTab(tabId)).tabs?.length === 0, 'close failed');
     check(!errors.length, 'renderer error');
-    await report('reattached and closed Instance', true);
+    await report('reattached, checked same-origin isolation and closed both Instances', true);
   }
   window.addEventListener('DOMContentLoaded', () => {
     run().catch(error => report([error.message, ...errors.slice(0, 4)].join(' | '), false));

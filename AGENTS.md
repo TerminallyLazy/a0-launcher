@@ -152,7 +152,7 @@ Git discipline:
 
 ## Verification
 
-There is no default `npm test` contract in this repo unless a future commit adds one.
+Use `npm test` for the renderer, worker and packaging suites. Test the Rust host with `cargo test --locked` and the actual desktop with `npm run test:smoke`.
 
 For quick validation, prefer:
 

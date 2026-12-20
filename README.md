@@ -19,7 +19,7 @@ npm ci --omit=optional --ignore-scripts
 npm run test:smoke
 ```
 
-This builds the native app, opens a synthetic Instance in a temporary profile, detaches and reattaches the tab, then quits. It skips Docker, your saved credentials, Launcher updates and A0 CLI maintenance. It needs a display. See [Running the UI](docs/running-ui.md) for Linux virtual display instructions and packaged tests.
+This builds the native app, opens two synthetic Instances in a temporary profile, detaches and reattaches a tab, checks session isolation, then quits. It skips Docker, your saved credentials, Launcher updates and A0 CLI maintenance. It needs a display. See [Running the UI](docs/running-ui.md) for Linux virtual display instructions and packaged tests.
 
 **Normal startup uses your existing Launcher profile and checks the official A0 CLI in the background.** It can install a missing or incompatible CLI or update an older one. Use `./scripts/bootstrap-macos.sh dev` with the macOS shortcut or open the local `app/` files with the standard start command.
 

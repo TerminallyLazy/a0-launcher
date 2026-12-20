@@ -12,7 +12,7 @@ This scope owns:
 
 - `write-build-info.js`: writes `shell/build-info.json` so the shell knows which GitHub repository to use for launcher content and updates in a packaged build.
 - `bootstrap-macos.sh` checks macOS prerequisites, uses the portable Node 24 distribution and installs a missing pinned Rune CLI locally for packaging. Keep download digests aligned with the CI version.
-- `smoke.js` runs the real application against a synthetic loopback Instance. `smoke-view.js` drives only trusted test documents. The parent server must remain confined to 127.0.0.1 on an ephemeral port. Check viewport sizes in both windows and report dimensions when layout times out. Never enable Docker, CLI installation or real profiles in this mode.
+- `smoke.js` runs the real application against a synthetic loopback Instance. `smoke-view.js` drives only trusted test documents. The parent server must remain confined to 127.0.0.1 on an ephemeral port. Check viewport sizes and the private reply path in both windows. Verify a single synthetic login, same-origin cookie isolation and the complete sequence of page probes independently of the host exit code. Never enable Docker, CLI installation or real profiles in this mode.
 
 ## Local Contracts
 
