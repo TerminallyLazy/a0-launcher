@@ -30,6 +30,8 @@ This scope owns:
 - Document the Linux microphone prompt as permission for an entire tab. Distinguish the visible page requirement for starting voice input from the lifetime of an existing grant. Describe signed macOS updates and manual handoff separately.
 - Keep product terms aligned with the app: `Instances`, `Storage volumes`, and `Open UI`.
 
+- Explain the native Launcher and the isolated Agent Zero webviews separately. Only the installation guide assets can change through a same-version bundle. Describe Node.js as a build and test dependency.
+
 ## Work Guidance
 
 - Prefer short sections with concrete commands and expected outcomes.

@@ -50,13 +50,13 @@ On Linux, first select the Instance tab or show its detached page. Use HTTPS or 
 
 ## Where do updates come from?
 
-Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the fork has no compatible release, the app can use its bundled dashboard.
+Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the fork has no compatible release, the bundled installation guide is available offline. Choose **Retry update check** in the sidebar to check again.
 
-- **Dashboard content** can refresh from a verified `content.json` only if the release tag matches the installed version. Launcher keeps a cache under `rune-content/` in the profile, keyed by repository and tag. If the network is unavailable it tries the cache, then the bundled files.
+- **Installation guide** updates contain a plain-text slide manifest and six PNG images. Launcher verifies the publisher, tag, size and digest of `content.json`. For the same installed version it tries the cached copy under `rune-content/`, then the bundled files if the network is unavailable. Older HTML dashboards cannot replace native controls.
 - **Executable updates** are offered separately. Choose **Continue** to open the current version, or **Download** to fetch an update. Review the source repository and confirm before installation. Launcher checks the file size and GitHub SHA-256 digest. A matching digest alone does not identify a signing publisher.
 - **Agent Zero Versions** use `agent0ai/agent-zero` on GitHub and Docker Hub by default. The A0 CLI follows its own release channel.
 
-For a fork build, `npm run desktop:dist` records the first valid source from `A0_LAUNCHER_GITHUB_REPO`, `GITHUB_REPOSITORY`, Git's `origin` and the default fork. Check the build log before distributing. A normal packaged launch ignores runtime overrides for the Launcher repository and local dashboard. Development runs load local content and skip Launcher release checks. To test other backend sources, set `A0_BACKEND_GITHUB_REPO` or `A0_BACKEND_IMAGE_REPO` before launch.
+For a fork build, `npm run desktop:dist` records the first valid source from `A0_LAUNCHER_GITHUB_REPO`, `GITHUB_REPOSITORY`, Git's `origin` and the default fork. Check the build log before distributing. A normal packaged launch ignores runtime overrides for the Launcher repository and local guide. Development runs load local illustrations and skip Launcher release checks. To test other backend sources, set `A0_BACKEND_GITHUB_REPO` or `A0_BACKEND_IMAGE_REPO` before launch.
 
 On macOS, a replaceable Developer ID build requires an update from the same signing team that passes Gatekeeper. If a package fails verification the installed app stays in place. Ad hoc builds open a verified disk image for manual installation. On Linux, writable AppImages check that the replacement runs and reports the correct version before swapping. An extracted installation shows the new AppImage for you to move. On Windows, the installer must match the native CPU.
 
@@ -64,13 +64,14 @@ On macOS, a replaceable Developer ID build requires an update from the same sign
 
 Yes. Choose **Continue** to open the dashboard. The sidebar shows download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them. If the system cannot open an installer, you can try the handoff again. Launcher rechecks the download and asks for confirmation again.
 
+## Can I reinstall a specific version?
+
+In a packaged build, choose **Advanced → Diagnostics → Launcher updates → Details**. Enter a release version or leave the field blank for the current version, then choose **Download release…**. The app verifies the matching asset from its configured publisher. Installation needs separate confirmation. Save any open project files before proceeding.
+
 ## How does the desktop integration work?
 
-[Rune's migration guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/ELECTRON.md) describes its desktop APIs. Launcher combines native controls, the existing web interface and a private Rust service.
+- [Rune](../src/native/) draws every Launcher screen, including the editor, progress guide, detached tab headers, and A0 Tag. On macOS, Reduce Transparency and Increase Contrast select a solid sidebar.
+- [The Rust service](../src/service/mod.rs) runs as a separate process from the same executable. It handles profiles, Docker, releases, storage, registries and A0 CLI operations over private pipes. Node.js is used for development, packaging and tests.
+- [Wry](../src/instance.rs) hosts the individual Agent Zero pages using the operating system’s webview. Each Instance has a separate browser session. Detached headers can act only on their own Instance for tab-specific actions. Web pages get no Launcher API or Node access.
 
-- [Rune](../src/) owns the event loop, startup screen, windows, shortcuts, dialogs, dashboard navigation, aggregate health, refresh, updates, and local and remote Instance actions. On macOS, Reduce Transparency and Increase Contrast select an opaque sidebar. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard and Instance pages in separate platform webviews.
-- [The dashboard](../app/) reuses [A0 UI Core](../app/a0ui/) styles, local fonts, Alpine stores, modals, the `<x-component>` loader and Ace editor. The native [asset handler](../src/content.rs) serves trusted files via `a0app://content/`. On Windows, WebView2 represents this as `http://a0app.content/`. No local HTTP server is needed to serve the dashboard.
-- [The Rust service](../src/service/mod.rs) runs as a second process from the same executable and communicates over private pipes. It handles Instances, releases, storage volumes, the [Docker Engine](../src/service/engine.rs), [registries](../src/service/registry.rs) and A0 CLI operations. Node.js is only used to develop, package and test the app.
-- The main dashboard and detached header use `window.dockerManagerAPI` through a [limited bridge](../shell/preload.js). The detached header can act only on its own Instance for tab-specific actions. Agent Zero pages get no Launcher API or Node access.
-
-If a component frame renders without its content, check the policy in [app/index.html](../app/index.html). Alpine uses `unsafe-eval` for expressions and the component loader uses `blob:` for modules. For setup and validation see [Running the UI](running-ui.md). For the pinned tooling see the [Rune CLI guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) and [CLI source](https://github.com/anomalyco/rune/tree/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/src).
+See [Running the UI](running-ui.md) for setup and verification, and the [Rune CLI guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) for the pinned development tools.

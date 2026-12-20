@@ -43,7 +43,7 @@ npm ci --omit=optional --ignore-scripts
 npm run test:smoke
 ```
 
-The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The second page replaces its splash in place. Its new icon must reach the tab, and the first tab must remain signed out. The test then checks the dashboard with sample Instances. It searches, changes filters, refreshes the list and clears an empty result before showing the installation walkthrough with simulated progress. Set `A0_LAUNCHER_SMOKE_CAPTURE=1` to hold each of these views for a screenshot. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
+The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The second page replaces its splash in place. Its new icon must reach the tab, and the first tab must remain signed out. The test then checks the dashboard with sample Instances. It checks search, filters and the local creation defaults before showing the installation walkthrough with simulated progress. Set `A0_LAUNCHER_SMOKE_CAPTURE=1` to hold each of these views for a screenshot. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
 
 Keep the test windows visible so Rune can lay out each page. On macOS, the test also checks which window owns the browser before and after reattachment. Run `RUNE_CPU_FIRST=only npm run test:smoke` to exercise the CPU renderer used on some Macs and virtual machines.
 
@@ -62,7 +62,7 @@ GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
 npm start
 ```
 
-This runs the locked Rust binary and loads `app/` locally. To work with another trusted copy of the interface, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. The directory must contain `app/index.html` and `package.json`. Development falls back to the current directory and then the source tree. `A0_LAUNCHER_USE_LOCAL_CONTENT` is ignored by the Rust service.
+This runs the locked Rust binary. Rune builds the interface from the compiled Rust code. To use the setup guide from another checkout in development, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. It must contain `package.json` and `app/assets/setup-showcase/slides.json` with the six images. Development falls back to the current directory and then the source tree.
 
 For a separate settings directory, set `A0_LAUNCHER_DATA_DIR` to an absolute path. This Bash command creates a temporary directory for the new profile.
 
@@ -72,7 +72,7 @@ profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" npm start
 
 This changes only the Launcher profile. It still uses the computer's Docker endpoints, A0 CLI and credential store. The directory remains after exit. Use the smoke test above for an isolated check.
 
-Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the service or web assets. For tests without a window, use `npm test` and `npm run test:native`.
+Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the service or guide assets. For tests without a window, use `npm test` and `npm run test:native`.
 
 ## Build a local package
 
@@ -83,7 +83,7 @@ npm run desktop:dir
 npm run desktop:dist
 ```
 
-Choose the first command for a runnable directory or the second for distribution files. Both write to `dist/desktop/<platform>/<arch>/`. The packaging scripts stage only dashboard files, the A0 Tag overlay, icons, repository and version metadata, and the license. They reject a bundled Node runtime or npm dependency tree. Running `rune bundle` alone skips that preparation.
+Choose the first command for a runnable directory or the second for distribution files. Both write to `dist/desktop/<platform>/<arch>/`. The application’s resource directory contains the setup guide, app icon, repository and version metadata, and license. The Launcher screens and A0 Tag are compiled into the executable. They reject a bundled Node runtime or npm dependency tree. Running `rune bundle` alone skips that preparation.
 
 | Distribution | Additional tools |
 | --- | --- |

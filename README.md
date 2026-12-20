@@ -6,7 +6,7 @@
 
 Run Agent Zero locally or connect to an existing server. Choose **Add remote Instance** to open a URL without installing Docker. For a local Instance, download a Version, choose **Create local Instance**, then select **Open UI**.
 
-This fork runs on **Rune and Rust**. The desktop app uses the system webview and ships without Electron or Node.js. On macOS the sidebar can use native glass while the title bar stays opaque.
+**Rune draws the entire Launcher in Rust**, from the first-run window to the dashboard, project editor, tabs and A0 Tag. The app bundles no Electron, Chromium or Node.js runtime. Each open Agent Zero Instance uses its own isolated system webview. On macOS the sidebar supports native glass and the title bar stays opaque.
 
 The fork is based on v1.11. There is no published Rune release yet. [Run it from source](#try-the-desktop-app-from-source) or [build a local package](docs/running-ui.md#build-a-local-package). The screenshots show the macOS build with sample Instances and simulated installation progress.
 
@@ -23,7 +23,7 @@ npm run test:smoke
 
 This builds the native app, opens two synthetic Instances in a temporary profile, detaches and reattaches a tab, checks session isolation, then quits. It skips Docker, your saved credentials, Launcher updates and A0 CLI maintenance. It needs a display. See [Running the UI](docs/running-ui.md) for Linux virtual display instructions and packaged tests.
 
-**Normal startup uses your existing Launcher profile and checks the official A0 CLI in the background.** It can install a missing or incompatible CLI or update an older one. Use `./scripts/bootstrap-macos.sh dev` with the macOS shortcut or open the local `app/` files with the standard start command.
+**Normal startup uses your existing Launcher profile and checks the official A0 CLI in the background.** It can install a missing or incompatible CLI or update an older one. For a normal launch, use `./scripts/bootstrap-macos.sh dev` on macOS or the following command from the repository root.
 
 ```bash
 npm start
@@ -34,10 +34,10 @@ npm start
 Choose **All**, **Local** or **Remote** to narrow the list. Search by name, address, version or status. Try `local running` to see every running container. If nothing matches, **Clear filters** restores the full list.
 
 - **Local Instances** use a Docker-compatible runtime such as Docker Desktop, Docker Engine, Colima or rootless Docker. Browse Versions even when the runtime is stopped. See [Runtime troubleshooting](docs/runtime-troubleshooting.md) for setup and repair.
-- **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** remove the selected storage.
+- **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. If you set a folder to mount directly, Launcher asks you to confirm it each time you create an Instance. When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** remove the selected storage.
 - **Host access** lets an Instance use selected files, commands, Browser or Computer Use through the A0 CLI. Review the folder and permissions before saving. Fresh local defaults enable file reads, writes, commands and Computer Use. Browser is opt-in. New remote Instances start with Host access off.
 - **Open UI** focuses an existing tab or opens a new one. Drag tabs to reorder them or drag outside the strip to detach. Closing the tab or detached window ends its Host access connection and leaves the Instance running. Returning to Launcher keeps the connection open.
-- **Colour/Icon** changes how an Instance looks on cards and tabs. Keep the default **Favicon**, choose a preset such as **Globe**, or select **Upload image** and **Save** to store a copy. Use **Custom** for a specific colour. The status dot and label still show whether the Instance is running or reachable.
+- **Colour and icon** changes the emblem on cards and tabs. Choose **Favicon**, a built-in symbol, or **Choose image…** to save a local copy. Pick a colour or enter a hex value. Use the shield in an open tab to review that Instance’s Host access.
 
 <details>
 <summary>See the installation walkthrough</summary>
@@ -55,17 +55,21 @@ Choose **All**, **Local** or **Remote** to narrow the list. Search by name, addr
 | Ctrl+1 through Ctrl+9, or Cmd+1 through Cmd+9 on macOS | Select an attached tab by position. Launcher is first. |
 | Ctrl+Tab or Ctrl+Shift+Tab | Cycle forward or backward through attached tabs. |
 | F5 | Reload the active Instance, including in a detached window. |
+| Ctrl+F or Cmd+F | Find and replace text in the Docker project editor. |
+| Ctrl+S or Cmd+S | Save the active project file. |
 
 ## Switching from the Electron version
 
-The [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup and updates. It draws the sidebar, health counts and Instances toolbar. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard cards, forms, project editor, and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. The [Rust service](src/service/) runs Docker, A0 CLI, updates and Host access in a second process using the same executable. Node.js 24 is used for build tools and tests.
+The [Rune interface](src/native/) handles text entry, file pickers, settings, storage management and installation progress in native windows. The [Rust service](src/service/) runs as a second process from the same executable. It handles Docker, the A0 CLI, updates and Host access over private pipes.
+
+[Wry](https://docs.rs/wry/0.58.2/wry/) displays Agent Zero’s WebUI using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. Moving a tab between windows keeps its browser and signed-in session alive. Instance pages have no Launcher API. Node.js 24 is used for development tools, packaging and tests.
 
 - **Existing profiles** are reused in place. Quit the old Launcher before opening the same profile in Rune.
 - **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.
 - **Changing a remote address** to a different scheme, host or port pauses automatic sign-in and Host access. Review permissions and save credentials for the new address.
 - **Remote HTTPS** uses the system webview's certificate checks. The optional unknown-issuer exception applies only to the selected Instance's health check. A healthy status alone cannot establish that sign-in will work.
 - **Linux voice input** needs a visible Instance over HTTPS or loopback. [Microphone consent](docs/faq-integration.md#how-does-microphone-access-work) can cover the entire tab, including embedded content, until it closes.
-- **Launcher updates** come from the repository selected when packaging, normally this fork. Development runs use local content and skip Launcher release checks. Agent Zero Versions and A0 CLI updates have separate sources.
+- **Launcher updates** come from the repository selected when packaging, normally this fork. The installation guide can refresh its six illustrations and text from a verified same-version bundle. Changes to the dashboard require an app update. Development runs skip Launcher release checks. Agent Zero Versions and A0 CLI updates have separate sources.
 
 See the [integration FAQ](docs/faq-integration.md) for profile locations, credential storage, permissions and how updates work.
 
@@ -85,9 +89,9 @@ Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the 
 | Command | Purpose |
 | --- | --- |
 | `npm run dev` | Run the Rune development loop with normal startup behavior. |
-| `npm test` | Test the dashboard, packaging, and historical JavaScript behavior. |
+| `npm test` | Test the build tools and historical JavaScript fixtures. |
 | `npm run test:reference` | Run the earlier JavaScript service tests for comparison. |
-| `npm run test:native` | Run locked Cargo tests. |
+| `npm run test:native` | Test Rust services, IPC and native Rune controls, including pointer and keyboard input. |
 | `npm run desktop:dir` | Build an unpacked app with the Rust service. |
 | `npm run desktop:dist` | Build an installer or disk image for the host OS and CPU. |
 
@@ -95,10 +99,10 @@ Use native x64 or arm64 tools and Node.js 24 with npm. Output goes to `dist/desk
 
 ## Source guide
 
-- [src/](src/) contains the native Rune host and Wry webviews.
-- [app/](app/) contains the dashboard and shared [A0 UI components](app/a0ui/).
+- [src/](src/) contains the window host and isolated Instance browser integration. [src/native/](src/native/) contains the Launcher screens and controls.
+- [app/assets/](app/assets/) holds the original Agent Zero wordmark and the six-slide installation guide.
 - [src/service/](src/service/) contains Docker Manager, the [Engine client](src/service/engine.rs), profiles, Host access, A0 Tag, and update handling.
-- [shell/](shell/) contains the restricted page bridge, Instance observer, icons, and A0 Tag window assets.
+- [shell/](shell/) contains application icons and the bounded observer that restores shortcuts and tab icons after a WebUI reload.
 - [tests/](tests/) checks the private process and keeps earlier JavaScript behavior available for migration comparisons.
 - [scripts/](scripts/), [packaging/](packaging/) and [workflows](.github/workflows/) cover local checks, build metadata and releases.
 

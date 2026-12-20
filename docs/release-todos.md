@@ -2,6 +2,14 @@
 
 This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
+## Native desktop verification
+
+The [first fully native desktop check](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50653285365) passed on Linux x64, Windows x64 and macOS ARM64 at `a8929d9` on 2026-12-20. The synthetic browser checks verified which window owned the Instance after detaching and reattaching it. The six packaged checks were outside that run.
+
+On Apple Silicon the packaged native Launcher also displayed [Agent Zero’s WebUI](https://github.com/agent0ai/agent-zero/tree/a6e41ca5330af21371f15fc62798f09f0393eedb/webui) served over loopback. The login form and chat composer rendered in separate sessions at the same origin. Login and API responses were simulated. This check did not connect to a live Agent Zero backend.
+
+Exercise the 800 × 600 layout, the native onboarding and connection forms, and the project editor with a disposable test file. Drag a live tab, cancel with Escape and check keyboard selection. Confirm reload, detached access controls, reattachment and the installation guide. Check both Mac renderers for the original wordmark and an opaque title bar.
+
 ## Rust service verification
 
 The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) runs the native Rust tests, separate JavaScript reference tests and real window checks. Match the commit and branch to the build under review. The six packaged jobs are opt-in. Confirm that each ran before claiming package coverage.
@@ -43,7 +51,7 @@ gh release view "${RELEASE_TAG:?Set RELEASE_TAG first}" --repo TerminallyLazy/a0
 
 Use disposable OS accounts and test releases in a controlled repository. A separate Launcher profile alone still shares system services.
 
-- Confirm the build metadata selects the intended fork. Development uses local `app/`. Normal packaged startup ignores local overrides and accepts verified dashboard content only for its own tag. Test same-tag refresh, offline cache reuse and bundled fallback, including with old `dev-local` metadata present.
+- Confirm the build metadata selects the intended fork. Development uses local guide assets. Packaged startup ignores local overrides. Verify that the release guide contains only the six PNGs and manifest for the installed tag. Confirm that a legacy HTML bundle falls back to bundled images and that the installed resource directory contains no executable scripts or Node runtime. Test same-tag refresh, offline cache reuse and bundled fallback, including with old `dev-local` metadata present.
 - Verify **Continue**, **Download**, cancellation and the native confirmation dialog. Check that missing or incorrect digests block installation. Confirm an accepted update stops active gateways, attempts CLI maintenance and still proceeds on a CLI update failure.
 - On macOS, record ad hoc signing, Developer ID validation and notarization separately. Verify a replaceable signed app accepts a matching-team update ZIP and rejects a mismatched signature. Test manual DMG installation for an ad hoc build.
 - On Linux, test GTK and WebKitGTK under X11 and XWayland. Run the mounted AppImage as well as extracted `AppRun`. Verify replacement and restart for a writable, eligible AppImage and manual handoff for an extracted build.
