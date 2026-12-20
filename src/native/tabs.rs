@@ -8,6 +8,7 @@ const HEIGHT: f32 = 47.;
 #[derive(Default)]
 pub(crate) struct Model {
     pub(super) hidden: HashSet<String>,
+    pub(super) collapsed_headers: HashSet<String>,
     bounds: Option<(u32, u32)>,
     first: usize,
     collapsed: bool,
@@ -346,16 +347,35 @@ fn secondary(mut bar: El, key: &str, s: &State) -> El {
     let Some(t) = tab(s, key) else {
         return bar.child(note("Opening Instance…"));
     };
-    let (id, owner) = (key.to_owned(), key.to_owned());
+    let (id, owner, header) = (key.to_owned(), key.to_owned(), key.to_owned());
+    let collapsed = s.ui.strip.collapsed_headers.contains(key);
     bar = bar
         .child(badge(s, &t, true))
-        .child(
+        .child(if collapsed {
+            spacer()
+        } else {
             label(txt(&t["title"]), 14., 640., WHITE)
                 .truncate()
                 .grow(1.)
-                .shrink(),
-        )
+                .shrink()
+        })
         .child(host(&t))
+        .child(tool(
+            "detached-names",
+            if collapsed {
+                "Show tab name"
+            } else {
+                "Hide tab name"
+            },
+            if collapsed { &EXPAND } else { &REDUCE },
+            GRAY,
+            true,
+            move |s| {
+                if !s.ui.strip.collapsed_headers.remove(&header) {
+                    s.ui.strip.collapsed_headers.insert(header.clone());
+                }
+            },
+        ))
         .child(tool(
             "reload",
             "Reload Instance",

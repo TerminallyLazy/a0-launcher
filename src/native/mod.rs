@@ -581,6 +581,7 @@ pub(crate) fn start(s: &mut State) {
 pub(crate) fn removed(s: &mut State, key: &str) {
     // A reattachment reply arrives after the detached window has retired.
     s.ui.strip.hidden.remove(key);
+    s.ui.strip.collapsed_headers.remove(key);
     if s.ui.owner == key {
         dismiss(s)
     }

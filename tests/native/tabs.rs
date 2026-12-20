@@ -213,6 +213,51 @@ fn collapsing_names_preserves_key_activation_and_outside_drop_detaches_only_the_
 }
 
 #[test]
+fn detached_name_toggle_is_local_to_each_window_and_resets_on_close() {
+    let mut ui = mount();
+    let expanded = rect(&ui, HANDLE);
+    let title_visible = |ui: &Runtime<State>, name: &str| {
+        ui.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(name))
+    };
+    ui.set_window_key(Some(WINDOW));
+    publish(&mut ui, snapshot());
+    assert!(title_visible(&ui, "Elsewhere"));
+    ui.click("detached-names");
+    assert!(!title_visible(&ui, "Elsewhere"));
+    ui.set_window_key(Some(MAIN));
+    publish(&mut ui, snapshot());
+    assert_eq!(rect(&ui, HANDLE), expanded);
+
+    let second = "instance-tab-2:6";
+    ui.update(|s, _| {
+        s.documents.insert(
+            SECOND.into(),
+            Document {
+                window: Some(WindowHandle::new(second)),
+                ..Default::default()
+            },
+        );
+    });
+    ui.set_window_key(Some(second));
+    let mut tabs = snapshot();
+    tabs["tabs"][2]["detached"] = true.into();
+    publish(&mut ui, tabs.clone());
+    assert!(title_visible(&ui, "Two"));
+    ui.click("detached-names");
+    assert!(!title_visible(&ui, "Two"));
+    ui.update(|s, _| native::removed(s, OTHER));
+    publish(&mut ui, tabs.clone());
+    assert!(!title_visible(&ui, "Two"));
+    ui.click("detached-names");
+    assert!(title_visible(&ui, "Two"));
+    ui.set_window_key(Some(WINDOW));
+    publish(&mut ui, tabs);
+    assert!(title_visible(&ui, "Elsewhere"));
+}
+
+#[test]
 fn detached_header_targets_its_own_instance_and_shows_only_first_load_feedback() {
     let mut ui = mount();
     assert!(ui.find("select-instance-tab-3").is_none());
