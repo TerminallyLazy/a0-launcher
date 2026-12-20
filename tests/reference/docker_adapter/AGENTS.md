@@ -19,7 +19,7 @@ This scope owns:
 - `docker_cli.test.mjs`: command-shape and non-destructive Compose regression checks.
 - `getDocker.js`: CommonJS bridge that dynamically imports the ESM interface for `tests/reference/docker_manager`.
 - `RuntimeProvisioner.mjs`: platform provisioner base and shared process helpers.
-- `runtime_provisioner.test.mjs`: runtime provisioner selection and parser smoke tests.
+- `runtime_provisioner.test.mjs`: runtime provisioner selection and parser smoke tests. Use isolated environments for simulated discovery. Supply any Docker host under test explicitly.
 - `impl/DockerodeDocker.mjs`: Dockerode-backed container inspection, commit snapshots, creation, lifecycle, volume, image, pull, and log operations.
 - `dockerode_docker.test.mjs`: Dockerode adapter regression tests for container state shaping.
 - `impl/DockerHubRegistry.mjs`: Docker Hub registry and manifest/digest access.

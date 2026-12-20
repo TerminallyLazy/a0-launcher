@@ -753,6 +753,7 @@ test('DockerInterface prepares the built-in Windows WSL endpoint before probing'
   }
 
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'win32',
     timeoutMs: 250,
     discoverDockerContexts: false,
@@ -775,6 +776,7 @@ test('DockerInterface prepares the built-in Windows WSL endpoint before probing'
 test('DockerInterface checks only running WSL distros when another runtime is reachable', async () => {
   const preparedHosts = [];
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'win32',
     timeoutMs: 250,
     discoverDockerContexts: false,
@@ -855,6 +857,7 @@ test('DockerInterface discovers a running independent WSL Engine beside Desktop'
     }
   }
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'win32', timeoutMs: 250, discoverDockerContexts: false,
     candidateHosts: [
       { provider: 'docker_desktop', dockerHost: 'npipe:////./pipe/docker_engine', source: 'known_socket' },
@@ -869,6 +872,7 @@ test('DockerInterface discovers a running independent WSL Engine beside Desktop'
 
 test('DockerInterface selects a single available native endpoint without extra choices', async () => {
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'linux',
     homeDir: '/home/a0',
     runtimeDir: '/run/user/1000',
@@ -888,6 +892,7 @@ test('DockerInterface selects a single available native endpoint without extra c
 
 test('DockerInterface dedupes endpoints and selects the highest-priority reachable runtime', async () => {
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'darwin',
     homeDir: '/Users/a0',
     discoverDockerContexts: false,
@@ -918,6 +923,7 @@ test('DockerInterface preserves endpoint aliases while exposing their shared dae
   const orbStackSocket = '/Users/a0/.orbstack/run/docker.sock';
   const unidentifiedSocket = '/Users/a0/.docker/unknown.sock';
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'darwin',
     homeDir: '/Users/a0',
     discoverDockerContexts: false,
@@ -947,6 +953,7 @@ test('DockerInterface preserves endpoint aliases while exposing their shared dae
 
 test('DockerInterface falls back when a persisted runtime endpoint is stale', async () => {
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'linux',
     runtimePreference: {
       id: 'runtime-stale',
@@ -984,6 +991,7 @@ test('DockerInterface falls back without forgetting the preferred runtime', asyn
   };
 
   const fallback = await DockerInterface.detectEnvironment({
+    env: {},
     ...options,
     dockerodeClass: fakeDockerodeClass(['/Users/a0/.orbstack/run/docker.sock'])
   });
@@ -991,6 +999,7 @@ test('DockerInterface falls back without forgetting the preferred runtime', asyn
   assert.equal(fallback.runtimeCandidates.find((candidate) => candidate.source === 'preference')?.available, false);
 
   const recovered = await DockerInterface.detectEnvironment({
+    env: {},
     ...options,
     dockerodeClass: fakeDockerodeClass([
       '/Users/a0/.docker/run/docker.sock',
@@ -1003,6 +1012,7 @@ test('DockerInterface falls back without forgetting the preferred runtime', asyn
 
 test('DockerInterface parses Docker context endpoints into provider-labeled candidates', async () => {
   const env = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'darwin',
     homeDir: '/Users/a0',
     candidateHosts: [],
@@ -1029,6 +1039,7 @@ test('DockerInterface parses Docker context endpoints into provider-labeled cand
 
 test('DockerInterface only accepts Podman when its Docker-compatible API responds', async () => {
   const unavailable = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'linux',
     runtimeDir: '/run/user/1000',
     discoverDockerContexts: false,
@@ -1043,6 +1054,7 @@ test('DockerInterface only accepts Podman when its Docker-compatible API respond
   assert.equal(unavailable.runtimeCandidates[0].available, false);
 
   const available = await DockerInterface.detectEnvironment({
+    env: {},
     platform: 'linux',
     runtimeDir: '/run/user/1000',
     discoverDockerContexts: false,
