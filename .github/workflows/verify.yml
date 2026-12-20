@@ -45,3 +45,62 @@ jobs:
           A0_RUN_WINDOWS_INSTALLER_FIXTURES: '1'
         run: node --test packaging/scripts/windows-installer-user-data.test.js
       - uses: ./.github/actions/smoke-desktop
+
+  bundle-plan:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'TerminallyLazy/a0-launcher' &&
+      github.ref == 'refs/heads/codex/migrate-to-rune' &&
+      contains(github.event.head_commit.message, '[verify-bundles]')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the exact opt-in and read the checkout version
+        id: plan
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          // GitHub's contains() ignores case and matches substrings.
+          const { head_commit } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          if (!head_commit.message.split(/\s+/).includes('[verify-bundles]')) process.exit(0);
+          const { parseReleaseVersion } = require('./packaging/scripts/release-version');
+          const { semver, releaseVersion } = parseReleaseVersion(require('./package.json').version);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + semver + '\ntag=v' + releaseVersion + '\n');
+          NODE
+
+  verify-bundles:
+    needs: bundle-plan
+    if: needs.bundle-plan.outputs.version != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Match the six native targets in build.yml.
+        include:
+          - { platform: linux, arch: x64, runner: ubuntu-24.04 }
+          - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { platform: windows, arch: x64, runner: windows-2025 }
+          - { platform: windows, arch: arm64, runner: windows-11-arm }
+          - { platform: macos, arch: x64, runner: macos-15-intel }
+          - { platform: macos, arch: arm64, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
+        with:
+          arch: ${{ matrix.arch }}
+      - uses: ./.github/actions/package-desktop
+        env:
+          SKIP_SIGNING: '1'
+        with:
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
+          version: ${{ needs.bundle-plan.outputs.version }}
+          tag: ${{ needs.bundle-plan.outputs.tag }}

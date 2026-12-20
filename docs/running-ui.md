@@ -8,7 +8,7 @@ For source builds use [rustup](https://rustup.rs/) and [Node.js 24 with npm](htt
 
 - **macOS** supplies WKWebView. Install the Xcode Command Line Tools with `xcode-select --install` if needed.
 - **Windows** requires the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Build with Visual Studio C++ Build Tools, the Windows SDK and the native MSVC Rust toolchain.
-- **Linux** needs GTK 3, WebKitGTK 4.1 and an X11 display. On a Wayland desktop enable XWayland. The app uses [Wry child webviews](https://docs.rs/wry/0.58.2/wry/#child-webviews) and selects X11 for both GTK and Rune.
+- **Linux** needs GTK 3, WebKitGTK 4.1 and an X11 display. On a Wayland desktop enable XWayland. Install Zenity or KDialog for native confirmation dialogs. The app uses [Wry child webviews](https://docs.rs/wry/0.58.2/wry/#child-webviews) and selects X11 for both GTK and Rune.
 
 ### Ubuntu 24.04
 
@@ -17,7 +17,7 @@ Install the runtime libraries on the machine where the AppImage will run. The Ap
 ```bash
 sudo apt-get update
 sudo apt-get install libwebkit2gtk-4.1-0 libgtk-3-0t64 libxkbcommon0 \
-  libxkbcommon-x11-0 libwayland-client0 libxcb1 libvulkan1 mesa-vulkan-drivers
+  libxkbcommon-x11-0 libwayland-client0 libxcb1 libvulkan1 mesa-vulkan-drivers zenity
 ```
 
 For a Wayland desktop without XWayland, install `xwayland` and enable it in the desktop session. The [A0 CLI](https://github.com/agent0ai/a0-connector#install) uses Wayland portals for optional host Computer Use. Opening Launcher on X11 alone does not verify that feature. Saved passwords need an unlocked Secret Service provider on the session bus, such as GNOME Keyring.
@@ -43,7 +43,7 @@ npm ci --omit=optional --ignore-scripts
 npm run test:smoke
 ```
 
-The test starts an ephemeral loopback server and opens the dashboard in a temporary Launcher profile. It checks that **Rune fixture** opens, keeps one document across selection, detach and reattach, reaches a usable size and has no Launcher API. The windows close automatically. Look for `[smoke] Instance kept its document and had no Launcher API` and exit code zero.
+The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The first tab must remain signed out. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
 
 This test skips Docker, real credentials, CLI maintenance and release downloads. To test an unpacked build, pass its actual executable as the sole argument, for example `npm run test:smoke -- "/path/to/Agent Zero Launcher.app/Contents/MacOS/a0-launcher"`.
 
@@ -85,7 +85,7 @@ Choose the first command for a runnable directory or the second for distribution
 
 | Distribution | Additional tools |
 | --- | --- |
-| Linux AppImage | Set `APPIMAGETOOL` and `APPIMAGE_RUNTIME_FILE` to the native appimagetool and type-2 runtime paths. The [build workflow](../.github/workflows/build.yml) includes pinned downloads and checksums for both CPUs. |
+| Linux AppImage | Set `APPIMAGETOOL` and `APPIMAGE_RUNTIME_FILE` to the native appimagetool and type-2 runtime paths. The [packaging action](../.github/actions/package-desktop/action.yml) includes pinned downloads and checksums for both CPUs. |
 | Windows setup EXE | Install NSIS 3.13. Set `MAKENSIS` to the compiler path if installed elsewhere. |
 | macOS DMG and update ZIP | Local builds use ad hoc signatures by default. For Developer ID signing set `APPLE_SIGN_IDENTITY`. For notarization also set `APPLE_NOTARY_PROFILE` to a configured notarytool profile. |
 

@@ -9,6 +9,9 @@ and release content.
 
 - actions/setup-desktop/action.yml installs Node 24, platform prerequisites and
   the Rune CLI from the same revision as the root Cargo project.
+- actions/package-desktop/action.yml installs checksum-pinned AppImage tools
+  on Linux, builds each platform's full distribution and runs the packaged
+  smoke test. Keep credentials, signing setup and uploads in the release workflow.
 - actions/smoke-desktop/action.yml runs npm run test:smoke against a debug
   binary or a packaged launcher. On Windows it also verifies executable
   version fields. On Linux it runs the extracted AppImage under Xvfb.
@@ -17,6 +20,11 @@ and release content.
   read-only token and no signing secrets. Run both NSIS fixtures in a dedicated
   hosted Windows step with disposable identities. Retain the separate smoke
   test of the debug binary.
+- An exact standalone `[verify-bundles]` token in the head commit message on
+  pushes to `TerminallyLazy/a0-launcher` branch `codex/migrate-to-rune` also
+  runs all six release targets in verify.yml. Match build.yml's matrix. Use the
+  checkout's package version, ad hoc macOS signatures and unsigned Windows and
+  Linux packages. Never upload files, create tags or publish from verification.
 - workflows/build.yml owns the six-platform release matrix and final upload.
 - workflows/bundle-content.yml produces content.json as a reusable workflow,
   a standalone release task or a manual artifact.

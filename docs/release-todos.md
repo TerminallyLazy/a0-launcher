@@ -4,7 +4,7 @@ This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No R
 
 ## Source and artifacts
 
-- Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). A migration branch push runs checks without publishing. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
+- Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
 - Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
 - Verify the six native build receipts, architecture, worker runtime, licenses, checksums and sizes. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
 - Confirm the eight platform files below, four compatibility indexes and one `content.json` from the same tag. The public release should have 13 required assets. Squirrel, NuGet, Windows x86, DEB and RPM remain outside this release path.
