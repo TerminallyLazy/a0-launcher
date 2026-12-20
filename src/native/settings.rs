@@ -81,11 +81,13 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let (choices, current) = tabs(s);
     match ev.key {
-        Key::Command('f') if s.ui.section == "advanced" && current == 0 => developer::find(s, tx),
+        Key::Command('f') if s.ui.section == "advanced" && current == 0 => {
+            developer::find(s, tx, ev.mods.alt)
+        }
         Key::Escape
             if s.ui.section == "advanced" && current == 0 && s.ui.settings.project.finding =>
         {
-            s.ui.settings.project.finding = false;
+            s.ui.settings.project.close_search();
             true
         }
         Key::Command('s') if s.ui.section == "advanced" && current == 0 => {

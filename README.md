@@ -55,14 +55,20 @@ Choose **All**, **Local** or **Remote** to narrow the list. Search by name, addr
 | Ctrl+1 through Ctrl+9, or Cmd+1 through Cmd+9 on macOS | Select an attached tab by position. Launcher is first. |
 | Ctrl+Tab or Ctrl+Shift+Tab | Cycle forward or backward through attached tabs. |
 | F5 | Reload the active Instance, including in a detached window. |
-| Ctrl+F or Cmd+F | Find and replace text in the Docker project editor. |
+| Ctrl+F or Cmd+F | Find and replace by case, whole word or regular expression, in the file or a selection. |
+| Ctrl+L or Cmd+L | Go to a line in the Docker project editor. |
+| Ctrl+/ or Cmd+/ | Toggle line comments in the editor. |
+| Alt+Up or Alt+Down, or Option+Up or Option+Down on macOS | Move the current line or selection. |
+| Ctrl+D or Cmd+D | Delete the current line or selected lines. Add Shift to duplicate them instead. |
 | Ctrl+S or Cmd+S | Save the active project file. |
+
+The project editor uses Rust regular expressions. Matches must include at least one character. You can refer to capture groups in replacements with `$1` or `${name}`. Look-around and backreferences inside search patterns are unsupported.
 
 ## Switching from the Electron version
 
 The [Rune interface](src/native/) handles text entry, file pickers, settings, storage management and installation progress in native windows. The [Rust service](src/service/) runs as a second process from the same executable. It handles Docker, the A0 CLI, updates and Host access over private pipes.
 
-[Wry](https://docs.rs/wry/0.58.2/wry/) displays Agent Zero’s WebUI using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. Moving a tab between windows keeps its browser and signed-in session alive. Instance pages have no Launcher API. Node.js 24 is used for development tools, packaging and tests.
+[Wry](https://docs.rs/wry/0.58.2/wry/) displays Agent Zero’s WebUI using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. Moving a tab between windows keeps its browser and signed-in session alive. Closing the tab ends its private session. Unless you save credentials, you may need to sign in again when reopening it. Instance pages have no Launcher API. Node.js 24 is used for development tools, packaging and tests.
 
 - **Existing profiles** are reused in place. Quit the old Launcher before opening the same profile in Rune.
 - **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.

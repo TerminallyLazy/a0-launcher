@@ -115,6 +115,9 @@ fn file_bar(p: &Project, file: &File, enabled: bool) -> El {
                 |s, name| {
                     let p = &mut s.ui.settings.project;
                     if let Some(i) = p.files.iter().position(|f| f.name == name) {
+                        if p.active != i {
+                            p.close_search();
+                        }
                         p.active = i;
                     }
                 },
@@ -130,7 +133,7 @@ fn file_bar(p: &Project, file: &File, enabled: bool) -> El {
             |s| {
                 let p = &mut s.ui.settings.project;
                 if p.finding {
-                    p.finding = false;
+                    p.close_search();
                 } else {
                     search::open(p)
                 }
@@ -186,6 +189,8 @@ fn code_editor(p: &Project, file: &File, h: f32) -> El {
         .on_input_change(move |s: &mut State, _: &mut Tx| {
             let p = &mut s.ui.settings.project;
             if let Some(file) = p.files.get_mut(index) {
+                // Edits in the file or its undo stack invalidate the frozen selection.
+                p.search.scope = None;
                 file.spans = syntax::decorate(&file.kind, &mut file.edit);
                 sync_dirty(s);
             }
@@ -408,15 +413,27 @@ fn preview(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("developer-files", true);
         return true;
     }
-    if p.busy || ev.key != Key::Tab || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {
+    if p.busy {
         return false;
     }
     let Some(file) = p.files.get_mut(p.active) else {
         return false;
     };
-    if !indent(&mut file.edit, ev.mods.shift) {
-        return true;
+    if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
+        if !indent(&mut file.edit, ev.mods.shift) {
+            return true;
+        }
+    } else {
+        match lines::command(&mut file.edit, ev) {
+            Ok(false) => return false,
+            Err(e) => {
+                problem(s, e);
+                return true;
+            }
+            Ok(true) => {}
+        }
     }
+    p.search.scope = None;
     file.spans = syntax::decorate(&file.kind, &mut file.edit);
     sync_dirty(s);
     true
@@ -425,6 +442,49 @@ fn preview(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_code_shortcuts_route_to_the_editor_without_changing_other_fields() {
+        let mut s = State::default();
+        let p = &mut s.ui.settings.project;
+        p.token = "test".into();
+        p.files.push(File::new(
+            "Dockerfile",
+            "dockerfile",
+            "FROM base\nRUN test",
+            false,
+        ));
+        p.reported_dirty = true;
+        let mut window = rune::Runtime::new(
+            s,
+            |s, _| view(s, 584., 590.),
+            (584., 590.),
+            rune::Env::new(true, 1.),
+        );
+        window.frame(0.);
+        window.update(|_, tx| tx.focus("developer-code-0", true));
+        window.frame(0.1);
+        for key in ['/', 'l'] {
+            let mut event = KeyEvent::from(Key::Command(key));
+            event.mods.cmd = true;
+            window.key(event.clone());
+            window.frame(0.1);
+            window.key_up(event);
+        }
+        assert_eq!(
+            window.state.ui.settings.project.files[0].edit.text,
+            "# FROM base\nRUN test"
+        );
+        assert!(window.find("developer-line").is_some());
+        window.key(KeyEvent::from(Key::Text("2".into())));
+        window.key(KeyEvent::from(Key::Enter));
+        window.frame(0.1);
+        assert_eq!(
+            window.state.ui.settings.project.files[0].edit.focus,
+            "# FROM base\n".len()
+        );
+        assert!(window.find("developer-line").is_none());
+    }
 
     #[test]
     fn tab_is_soft_and_selected_indentation_preserves_line_endings_and_undo() {

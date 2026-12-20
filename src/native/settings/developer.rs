@@ -2,6 +2,7 @@
 //! current opaque token and the names and contents that it returned.
 use super::*;
 
+mod lines;
 mod search;
 mod view;
 use crate::service::PROJECT_FILE_LIMIT;
@@ -49,6 +50,7 @@ pub(super) struct Project {
     op_id: Option<String>,
     reported_dirty: bool,
     pub(super) finding: bool,
+    search: search::Config,
     query: String,
     replacement: String,
     replacing: bool,
@@ -118,6 +120,7 @@ impl Project {
     }
 
     fn add(&mut self, kind: &str, quick: &quick::QuickRun) {
+        self.close_search();
         let name = if kind == "compose" {
             "compose.yaml"
         } else {
