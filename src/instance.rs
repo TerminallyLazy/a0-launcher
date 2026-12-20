@@ -1,6 +1,9 @@
 //! A retained, unprivileged Agent Zero browser in a Rune native-view slot.
 //! This view never mounts the Launcher protocol, assets or action dispatcher.
 
+#[cfg(windows)]
+mod windows;
+
 use std::rc::Rc;
 
 use anyhow::{Result, bail, ensure};
@@ -184,7 +187,6 @@ pub fn create(
         .with_focused(false)
         .with_hotkeys_zoom(false)
         .with_background_color((19, 19, 19, 255))
-        .with_user_agent(format!("Mozilla/5.0 A0-Launcher/{version}"))
         // WKWebView's Wry delegate would otherwise grant camera/mic requests.
         .with_permission_handler(|_| PermissionResponse::Default)
         .with_navigation_handler(move |url| navigation(&nav_origin, &url, false, &nav))
@@ -217,16 +219,47 @@ pub fn create(
             }
         })
         .with_initialization_script(observer);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use objc2::MainThreadMarker;
+        use objc2_foundation::NSString;
+        use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
+        use wry::WebViewBuilderExtMacos;
+        let Some(main) = MainThreadMarker::new() else {
+            bail!("Instance browsers require the main thread.");
+        };
+        // SAFETY: All WebKit objects are created and configured on the main
+        // thread, before the view is mounted. Wry reuses a supplied config's
+        // store even in incognito mode, so each tab must get a private one here.
+        let config = unsafe {
+            let config = WKWebViewConfiguration::new(main);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
+            let marker = NSString::from_str(&format!("A0-Launcher/{version}"));
+            config.setApplicationNameForUserAgent(Some(&marker));
+            config
+        };
+        builder.with_webview_configuration(config)
+    };
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
         builder.with_profile_name(id)
     };
     let view = crate::mount_browser(builder, slot, move || send(json!({"type":"destroyed"})))?;
+    #[cfg(windows)]
+    windows::append_user_agent(&view, version)?;
     #[cfg(target_os = "linux")]
-    if let Some(microphone) = microphone {
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
         use wry::WebViewExtUnix;
-        microphone.install(&view.webview(), &instance);
+        let web = view.webview();
+        let Some(settings) = WebViewExt::settings(&web) else {
+            bail!("Instance browser settings are unavailable.");
+        };
+        settings.set_user_agent_with_application_details(Some("A0-Launcher"), Some(version));
+        if let Some(microphone) = microphone {
+            microphone.install(&web, &instance);
+        }
     }
     load(&view, &instance, payload)?;
     Ok(view)

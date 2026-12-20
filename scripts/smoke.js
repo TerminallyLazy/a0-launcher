@@ -8,12 +8,20 @@ const { once } = require('node:events');
 const http = require('node:http');
 const path = require('node:path');
 
+const marker = ' A0-Launcher/' + require('../package.json').version;
+
+function identifiesBrowser(agent) {
+  return typeof agent === 'string' && agent.includes('AppleWebKit/') &&
+    agent.endsWith(marker) && agent.split(' A0-Launcher/').length === 2;
+}
+
 async function run() {
   const pages = [];
   const probes = [];
   let logins = 0;
   let observed = false;
   let leaked = false;
+  let identified = true;
   const server = http.createServer(async (req, res) => {
     const signedIn = req.headers.cookie?.split(/;\s*/).includes('session=isolated') === true;
     if (req.url === '/login' && req.method === 'POST') {
@@ -27,10 +35,12 @@ async function run() {
       return res.writeHead(302, { Location: '/signed-in', 'Set-Cookie': 'session=isolated; HttpOnly; Path=/' }).end();
     }
     if (req.url === '/session') {
+      identified &&= identifiesBrowser(req.headers['user-agent']);
       probes.push(signedIn);
       return res.end(signedIn ? 'signed-in' : 'guest');
     }
     if (req.url === '/' || req.url === '/signed-in' || req.url === '/ui/index') {
+      identified &&= identifiesBrowser(req.headers['user-agent']);
       pages.push([req.url, signedIn]);
       if (req.url === '/ui/index' && !signedIn) return res.writeHead(403).end();
       res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
@@ -52,7 +62,7 @@ async function run() {
         '<script>',
         'function measure() {',
         ' if (window.dockerManagerAPI || window.launcherAPI || window.electronAPI || window.require || window.__a0Smoke) fetch("/leak");',
-        ' if (innerWidth > 320 && innerHeight > 200) fetch("/visible");',
+        ' if (innerWidth > 320 && innerHeight > 200) fetch("/visible", {headers: {"X-Test-Agent": navigator.userAgent}});',
         '}',
         'window.addEventListener("resize", measure); measure();',
         '</script>'
@@ -60,7 +70,10 @@ async function run() {
       return;
     }
     if (req.url === '/leak') leaked = true;
-    if (req.url === '/visible') observed = true;
+    if (req.url === '/visible') {
+      observed = true;
+      identified &&= identifiesBrowser(req.headers['x-test-agent']);
+    }
     res.writeHead(204).end();
   });
   server.listen(0, '127.0.0.1');
@@ -79,6 +92,7 @@ async function run() {
     assert.deepEqual(pages, [['/', false], ['/signed-in', true], ['/ui/index', true]],
       'Unexpected splash, reload or session');
     assert.deepEqual(probes, [false, false, false, true, false], 'Incomplete tab handoff or session leak');
+    assert.equal(identified, true, 'Instance must keep its browser engine and append the Launcher version once');
     assert.equal(leaked, false, 'The Instance received privileged APIs');
     assert.equal(observed, true, 'The Instance never reached a usable size');
     console.log('[smoke] Both Instances kept separate sessions with no Launcher API');
