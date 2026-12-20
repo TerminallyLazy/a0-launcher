@@ -18,6 +18,10 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, String> {
 }
 
 fn with_store(store: &Credentials, method: &str, params: &Value) -> Result<Value, String> {
+    #[cfg(not(test))]
+    let service = SERVICE;
+    #[cfg(test)]
+    let service = live::service_name();
     let id = params["id"]
         .as_str()
         .filter(|id| {
@@ -33,7 +37,7 @@ fn with_store(store: &Credentials, method: &str, params: &Value) -> Result<Value
     // request data out of errors returned across the process boundary.
     match method {
         "credentialRead" => {
-            let item = store.read_account(SERVICE, id).map_err(|_| UNAVAILABLE)?;
+            let item = store.read_account(service, id).map_err(|_| UNAVAILABLE)?;
             let secret = item
                 .as_ref()
                 .map(|entry| std::str::from_utf8(entry.secret()))
@@ -47,17 +51,20 @@ fn with_store(store: &Credentials, method: &str, params: &Value) -> Result<Value
                 .filter(|value| !value.is_empty() && value.encode_utf16().count() <= 4096)
                 .ok_or("Invalid credential")?;
             store
-                .write_account(SERVICE, id, secret.as_bytes())
+                .write_account(service, id, secret.as_bytes())
                 .map_err(|_| UNAVAILABLE)?;
             Ok(json!({ "ok": true }))
         }
         "credentialDelete" => {
-            store.delete_account(SERVICE, id).map_err(|_| UNAVAILABLE)?;
+            store.delete_account(service, id).map_err(|_| UNAVAILABLE)?;
             Ok(json!({ "ok": true }))
         }
         _ => Err("Invalid credential operation".into()),
     }
 }
+
+#[cfg(test)]
+mod live;
 
 #[cfg(test)]
 mod tests {

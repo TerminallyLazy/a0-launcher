@@ -21,7 +21,7 @@ Give every Instance its own isolated browser session. Restrict navigation, redir
 
 WebKitGTK supplies no requesting frame origin with its media permission request. Offer an audio-only prompt on a visible same-origin HTTPS or loopback Instance. Identify the site and explain that the permission can cover the whole tab, including embedded content, until the tab closes. Deny camera, display and mixed captures. Dismiss pending prompts on navigation, tab or window hiding, timeout and destruction. Refresh eligibility before dispatching GTK events. Leave microphone prompts disabled in smoke mode.
 
-Bind native actions to their owner and request ID. Recheck access in the worker. A0 Tag accepts only its dedicated validated intents. An Instance page cannot select a native operation, project root, executable or credential ID. Keep passwords and raw data out of diagnostics.
+Bind native actions to their owner and request ID. Recheck access in the worker. A0 Tag accepts only its dedicated validated intents. An Instance page cannot select a native operation, project root, executable or credential ID. Keep passwords and raw data out of diagnostics. The opt-in credential test uses unique service and account names and requires a disposable hosted runner. Never point it at user credentials.
 
 Watch Instance webview processes. Resolve window events against the full Rune window key to ignore stale callbacks after reattachment. A worker exit must release shortcuts and leave an actionable error. A failed pending header must leave its Instance attached.
 

@@ -117,3 +117,28 @@ jobs:
           A0_RUN_WINDOWS_INSTALLER_FIXTURES: '1'
           A0_INSTALLER_BUNDLE: dist/desktop/windows/${{ matrix.arch }}
         run: node --test packaging/scripts/windows-installer-user-data.test.js
+      - name: Verify native credential storage with two disposable accounts
+        shell: bash
+        timeout-minutes: 15
+        env:
+          A0_RUN_CREDENTIAL_FIXTURE: '1'
+          A0_LAUNCHER_APP_VERSION: ${{ needs.bundle-plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          check=(cargo test --locked --release --bin a0-launcher -- --ignored --exact credentials::live::hosted_credential_store)
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get install -y --no-install-recommends gnome-keyring
+            export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+            root=$(mktemp -d "$RUNNER_TEMP/launcher-credentials-XXXXXXXX")
+            trap 'rm -rf -- "$root"' EXIT
+            export HOME="$root" XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
+            mkdir -m 700 "$XDG_RUNTIME_DIR"
+            unset DISPLAY WAYLAND_DISPLAY GNOME_KEYRING_CONTROL GNOME_KEYRING_PID DBUS_SESSION_BUS_ADDRESS
+            dbus-run-session -- bash -euo pipefail -c '
+              printf %s synthetic-disposable | gnome-keyring-daemon --unlock --components=secrets
+              "$@"
+            ' _ "${check[@]}" | tee "$RUNNER_TEMP/credentials.log"
+          else
+            "${check[@]}" | tee "$RUNNER_TEMP/credentials.log"
+          fi
+          grep -Fq '1 passed' "$RUNNER_TEMP/credentials.log"
