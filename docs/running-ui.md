@@ -121,6 +121,34 @@ Choose the first command for a runnable directory or the second for distribution
 
 The platform scripts are `desktop:dist:linux`, `desktop:dist:win` and `desktop:dist:mac`. To inspect a plan for another target without compiling, run `npm run desktop:dist:linux -- --dry-run --arch x64`. Only a native run can validate that build.
 
+### Verify a Mac build
+
+For a local Developer ID build, run `security find-identity -v -p codesigning` and choose the **Developer ID Application** identity for your team. Set `APPLE_SIGN_IDENTITY` to its fingerprint when running `npm run desktop:dist:mac`. Keep the private key in Keychain. Leave notarization variables unset for signing alone.
+
+To check an installed copy, adjust the path if needed and run
+
+```bash
+app="/Applications/Agent Zero Launcher.app"
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign --display --verbose=4 "$app"
+```
+
+Check for `Identifier=ai.agent0.launcher`, a **Developer ID Application** authority, your own `TeamIdentifier`, the `runtime` flag and a secure `Timestamp`. An ad hoc signature can pass integrity verification. It has no Developer ID authority.
+
+For [notarized distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), also check `xcrun stapler validate "$app"` and `spctl --assess --type execute --verbose=4 "$app"`. These checks are separate from signing.
+
+The [release workflow](../.github/workflows/build.yml) uses five GitHub Actions secrets for signed and notarized Mac builds. Configure all five before tagging a release.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERT_P12` | Base64-encoded password-protected PKCS#12 file containing the Developer ID Application certificate and its private key |
+| `MACOS_CERT_PASSPHRASE` | Password for that file |
+| `APPLE_ID` | Apple Account for notarization |
+| `APPLE_PASSWORD` | App-specific password for that account |
+| `APPLE_TEAM_ID` | Team ID matching the certificate |
+
+Keep credentials out of Git and build logs. With all five unset, the workflow produces ad hoc builds for manual installation. A partial configuration fails the build.
+
 ### Diagnose Linux startup
 
 - **If no window appears**, check `echo "$DISPLAY"` in the graphical session. An empty value usually means there is no X11 or XWayland display available. For a build host, try the virtual display test above.

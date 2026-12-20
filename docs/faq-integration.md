@@ -80,7 +80,7 @@ In a packaged build, choose **Advanced → Diagnostics → Launcher updates → 
 
 The operating system’s webview runs small scripts for [page events](../shell/instance_observer.js), [voice input](../src/service/overlay/voice.rs) and [Agent Zero’s update dialog](../src/service/tabs/self_update.js). Rust embeds those scripts in the executable. The packaged `package.json` records the app name, version and license.
 
-The [packaging scripts](../packaging/scripts/) and [desktop smoke test](../scripts/smoke.js) use Node.js 24 and its built-in modules. Cargo can run the app and native tests on its own. The [previous JavaScript service and its tests](https://github.com/TerminallyLazy/a0-launcher/tree/archive/javascript-reference/tests/reference) are archived with their original dependencies.
+The [packaging scripts](../packaging/scripts/) and [desktop smoke test](../scripts/smoke.js) use Node.js 24 and its built-in modules. Cargo can run the app and native tests on its own. The [previous JavaScript service and its tests](https://github.com/TerminallyLazy/a0-launcher/tree/archive/javascript-reference/tests/reference) are preserved with their original lockfile under the `archive/javascript-reference` tag.
 
 ## How does the desktop integration work?
 

@@ -12,7 +12,7 @@ The [hosted run at `7f0c1d3`](https://github.com/TerminallyLazy/a0-launcher/acti
 | Windows | Installed, launched, reinstalled and removed an isolated copy. |
 | Linux | Exercised AppImage replacement and rollback. The x64 job also ran the Rust service against a disposable Docker container. |
 
-The hosted window tests use synthetic login pages to check session isolation, detaching and reattaching. The README images use sample data. Both images matched fresh captures of the signed Mac build pixel for pixel, including the opaque title bar and original wordmark.
+The hosted window tests use synthetic login pages to check session isolation, detaching and reattaching. The README images use sample data. Fresh captures of the signed Mac build confirmed the opaque title bar and original wordmark.
 
 ### Local Apple Silicon checks
 
@@ -20,6 +20,7 @@ A local Developer ID build at `1379d4f` used [Agent Zero 2.16](https://github.co
 
 - **WebUI** — Manual login and chat used the real backend and a local model. A reply arrived in a detached window and survived reattachment and reload. Reopening a closed tab required login again.
 - **Workspace** — The packaged service created an Instance from the official ARM64 image. Stopping it preserved its settings. Removing it cleared the matching Host access entry and kept the named volume. Recreating it recovered a marker file. Backup and Restore used simulated file pickers and a separate destination volume. All 55 restored files matched the archive by SHA-256.
+- **v1.12 candidate** — At `d697034`, a second restore matched all 57 files. A selective clone copied seven of 18 fixture files to a new volume with Host access disabled. The profile test used the Electron state writer with placeholder encrypted values and verified that the records survived edits and restart.
 - **Sign-in and Host access** — Local and saved remote entries pointed to the same loopback server. With a temporary in-memory credential store and simulated window callbacks, each signed in and reconnected an A0 CLI 2.17 gateway. All five host permissions stayed off. Direct CLI requests exercised the A0 Tag response format separately. Live control of a user's desktop remains unverified.
 
 ## Source and artifacts

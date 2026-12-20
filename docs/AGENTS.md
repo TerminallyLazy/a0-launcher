@@ -10,7 +10,7 @@ These docs explain the product and workflows. Durable implementation contracts b
 
 This scope owns:
 
-- `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging and Linux diagnostics. Keep Rune CLI installation and keyboard shortcuts here so the README can stay focused on migration status and first launch.
+- `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging, Mac signature verification and Linux diagnostics. Keep Rune CLI installation and keyboard shortcuts here so the README can stay focused on migration status and first launch.
 - `res/launcher-dashboard.png` is the full dashboard below the README title.
 - `res/launcher-installation.png` shows the walkthrough under Working with Instances.
 - `faq-integration.md` covers the Rune migration, profiles, passwords, trust, how Instance removal affects Host access and A0 Tag, updates and the relationship to Agent Zero.
