@@ -21,7 +21,7 @@ The same native executable starts a private `--launcher-service` process before 
 - Revalidate each Instance against the selected Engine. Keep requests pinned during transactions. Refresh cached inventory after reconciliation. Protect data when reusing storage, cloning, switching, deleting or restoring. Never remove a workspace while any container still references it.
 - Keep the foreground operation and per-Instance queues independent. A stop may interrupt the current start. Key progress by operation ID and drain rollback tasks during shutdown. Missing optional sources may be skipped during a copy. Destination failures must fail the operation.
 - Use supervised process handles and cancellation. Preserve the AppImage loader for the private service. Restore the user's desktop environment for programs it launches. Never start an additional app server or include a Node runtime.
-- Earlier Docker behavior and comparison tests live under [tests/reference](../../tests/AGENTS.md). Keep shipping behavior and regression tests in the Rust implementation.
+- See the [test guide](../../tests/AGENTS.md) for the archived Docker comparison suite. Keep shipping behavior and regression tests in the Rust implementation.
 
 ## Local Contracts
 - Reserve stdout for the private worker protocol and use stderr for diagnostics. Never log passwords, tokens or sensitive payloads. Drain gateway children on shutdown or parent EOF.

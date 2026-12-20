@@ -47,10 +47,8 @@ runs:
         rune --version | grep -F "${revision:0:12}"
         rune pins check
 
-    - name: Install test dependencies and write fork metadata
+    - name: Write fork metadata
       shell: bash
       env:
         A0_LAUNCHER_GITHUB_REPO: ${{ github.repository }}
-      run: |
-        npm ci --omit=optional --ignore-scripts --no-audit --no-fund
-        node scripts/write-build-info.js
+      run: node scripts/write-build-info.js

@@ -8,7 +8,7 @@
 
 ## Verification
 
-Run `node --check shell/instance_observer.js`, `npm run test:reference` and `npm run test:smoke`. Confirm splash replacement, isolated sessions and tab reparenting.
+Run `node --check shell/instance_observer.js`, `cargo test --locked` and `npm run test:smoke`. Confirm splash replacement, isolated sessions and tab reparenting.
 
 ## Child DOX Index
 

@@ -8,7 +8,7 @@ and release content.
 ## Ownership
 
 - actions/setup-desktop/action.yml installs Node 24, platform prerequisites and
-  the Rune CLI from the same revision as the root Cargo project.
+  the Rune CLI from the same revision as the root Cargo project. Write fork metadata with Node built-ins. No npm dependency install is required.
 - actions/package-desktop/action.yml installs checksum-pinned AppImage tools
   on Linux, builds each platform's full distribution and runs the packaged
   smoke test. Keep credentials, signing setup and uploads in the release workflow.
@@ -22,7 +22,7 @@ and release content.
   and macOS runners. Main and migration branch pushes and pull requests receive a
   read-only token and no signing secrets. Run both NSIS fixtures in a dedicated
   hosted Windows step with disposable identities. Retain the separate smoke
-  test of the debug binary.
+  test of the debug binary. Cargo runs the service and native tests. The npm test command checks packaging only.
 - An exact standalone `[verify-bundles]` token in the head commit message on
   pushes to `TerminallyLazy/a0-launcher` branch `codex/migrate-to-rune` also
   runs all six release targets in verify.yml. Match build.yml's matrix. Use the

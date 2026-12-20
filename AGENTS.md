@@ -16,7 +16,7 @@ Root-owned files and folders:
 
 - `AGENTS.md`: repo-wide DOX rail and Child DOX Index.
 - `README.md`: public product overview and user/developer quick start, with the dashboard and installation screenshots under `docs/res/`.
-- `package.json` and `package-lock.json` own the public release version, test dependencies, npm scripts and default fork metadata.
+- `package.json` and `package-lock.json` own the public release version, npm scripts and default fork metadata.
 - `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `rune.toml` and `.rune-pin.json` own the native launcher, Windows executable resources and pinned build inputs.
 - `.gitignore`, `LICENSE`: repository metadata.
 - Child-owned areas listed in the Child DOX Index below.
@@ -41,7 +41,7 @@ Architecture contracts:
 - `src/` owns Rune, native services and platform webviews. The same executable runs the private Rust service in `src/service/` over bounded standard streams. Keep service mode independent of the GPU and desktop event loop.
 - `src/service/` owns Docker Manager, Docker Engine and Registry clients, profile persistence, runtime setup, Host access, A0 Tag and update policy. `shell/` contains icons, generated publisher metadata and the observer for isolated Instance pages.
 - Only Rust UI code may send Launcher intents. Bind callbacks to the originating window and request ID. Check the exact target again in the service. Keep Engine access in the service.
-- Ship no Node executable, npm modules, JavaScript backend or test fixtures. Node.js is a development and packaging tool. The old service under `tests/reference/` supplies compatibility examples and test data only.
+- Ship no Node executable, npm modules, JavaScript backend or test fixtures. Keep direct Cargo runs and Rust tests independent of Node.js, npm and the Rune CLI. The optional packaging and smoke scripts use Node built-ins. Keep the retired JavaScript service in the [archive](https://github.com/TerminallyLazy/a0-launcher/tree/archive/javascript-reference/tests/reference).
 - Create/Add Instance keeps sign-in visible. New local preferences enable Host access by default, with file read, file write, commands, and Computer Use selected. New remote Instances always start Host access off and require an explicit switch-on and local folder choice (or saved folder default). Saved defaults and per-Instance choices remain authoritative; existing unconfigured Instances do not acquire access. Browser remains opt-in. Remote Computer Use also remains opt-in; OS permission setup is still required where applicable. The visible master switch and host folder are reviewed as part of Create/Add, and access starts only with an open Instance surface.
 - Launcher Host access is an outbound, tab-leased `a0 gateway` child supervised by the Launcher worker. It is not an inbound app server or background daemon: closing the owning tab or detached window, destroyed web contents, and app cleanup end the lease. Detaching transfers the same lease, while Launcher-home selection and in-tab reload keep it alive. Disconnect suppresses that lease until the user reconnects from the Launcher Host access modal or closes it. Agent Zero pages expose no Host access menu or Launcher bridge.
 - A0 Tag is a default-off Launcher feature leased to one exact open Instance surface and its existing outbound gateway. Settings owns its Instance and default-profile selection; the fixed global shortcut captures an explicit `@a0` or `@a0.<profile>` request when the focused app exposes a safe editable range, and otherwise opens a shell-owned command palette for an explicit computer-wide request. The app restored after the palette closes is the natural starting context when the request refers to the current app; there is no separate palette scope selector or permission mode. Each invocation creates a new tagged A0 CLI chat. The Main model chooses exact field replacement or ordinary Computer Use action, inheriting the gateway's existing scopes and safeguards. The command palette microphone delegates to the exact leased Instance tab's built-in Whisper STT store: Agent Zero retains microphone, model, toast, and draft/send ownership, while Launcher receives only the bounded final transcript and exposes the Instance's first-use model-loading notice in its footer. Its native file/folder chooser keeps selected host paths in the shell, uploads them through the already-authenticated gateway, and passes only validated Agent Zero upload references to the tagged chat. On Linux the leased page must be visible when requesting voice input. WebKitGTK microphone consent is explicit and scoped to the whole private tab until it closes. Do not add a daemon, passive text watcher, inbound protocol, duplicate speech or upload backend, or duplicate permission matrix.
@@ -58,10 +58,10 @@ Runtime and release contracts:
 - The examples use Bash on Linux. Use the native toolchain on each target OS.
 - Use Linux paths and commands in examples.
 - Do not assume Windows-only paths such as `.\.venv\Scripts\python`; use Linux virtualenv paths like `./.venv/bin/python`.
-- `npm start` uses the local walkthrough assets. To select those assets from another local checkout during development, run
+- `cargo run --locked --bin a0-launcher` uses the local walkthrough assets. To select those assets from another local checkout during development, run
 
 ```bash
-A0_LAUNCHER_LOCAL_REPO=. npm start
+A0_LAUNCHER_LOCAL_REPO=. cargo run --locked --bin a0-launcher
 ```
 
 - Keep the upstream two-line `app/assets/a0-fullDark.svg` wordmark in the native sidebar. Keep version text out of the header. Read the public version from `package.json` in the worker.
@@ -154,7 +154,7 @@ Git discipline:
 
 ## Verification
 
-Run the native UI, service and process tests separately from the build tools and historical JavaScript fixtures. Smoke opens two synthetic Instances without using stored credentials, a real Docker host or automatic CLI maintenance.
+Run the native UI, service and process tests separately from packaging and browser smoke tests. Smoke opens two synthetic Instances without using stored credentials, a real Docker host or automatic CLI maintenance.
 
 ```bash
 cargo fmt --check
@@ -183,6 +183,4 @@ This index must stay exhaustive.
   - `/src/native/AGENTS.md` covers the Rune UI, state transitions, dialogs and user actions.
   - `/src/service/AGENTS.md` covers private Rust service contracts, Docker orchestration and platform integrations.
 - `/shell/AGENTS.md` covers Instance observation, packaging metadata and icons.
-- `/tests/AGENTS.md` covers executable integration tests and the legacy JavaScript reference.
-  - `/tests/reference/docker_adapter/AGENTS.md` records earlier Docker transport behavior.
-  - `/tests/reference/docker_manager/AGENTS.md` records earlier Docker Manager behavior.
+- `/tests/AGENTS.md` covers native and executable integration tests and how to find the historical comparison suite.

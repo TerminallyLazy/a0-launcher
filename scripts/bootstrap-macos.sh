@@ -18,6 +18,10 @@ if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null; then
   exit 1
 fi
 
+if [[ "$mode" == dev ]]; then
+  exec cargo run --locked --bin a0-launcher
+fi
+
 tools_dir="$PWD/target/bootstrap"
 mkdir -p "$tools_dir"
 case "$(uname -m)" in
@@ -48,11 +52,9 @@ if ! check_node_distribution >/dev/null 2>&1; then
   hash -r
   check_node_distribution
 fi
-npm ci --ignore-scripts --no-audit --no-fund
 
 case "$mode" in
   smoke) npm run test:smoke ;;
-  dev) npm start ;;
   build)
     revision="$(node -p "require('./.rune-pin.json').rev")"
     if [[ "$(rune --version 2>/dev/null || true)" != *"${revision:0:12}"* ]]; then

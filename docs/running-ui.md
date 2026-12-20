@@ -4,7 +4,7 @@ Run commands from the repository root. The smoke test opens real windows with sy
 
 ## Platform prerequisites
 
-For source builds use [rustup](https://rustup.rs/) and [Node.js 24 with npm](https://nodejs.org/en/download). Rustup reads [rust-toolchain.toml](../rust-toolchain.toml) in the checkout. Packaged apps run the UI and private service from a single Rust executable. They ship no Node.js runtime or npm modules. Local Instances need a [Docker-compatible runtime](runtime-troubleshooting.md). Remote Instances and the smoke test work without one.
+Install Rust with [rustup](https://rustup.rs/). Cargo can build, run and test the Launcher directly. Rustup reads [rust-toolchain.toml](../rust-toolchain.toml) in the checkout. Packaged apps run the UI and private service from a single Rust executable. They ship no Node.js runtime or npm modules. Local Instances need a [Docker-compatible runtime](runtime-troubleshooting.md). Remote Instances and the smoke test work without one.
 
 - **macOS** supplies WKWebView. Install the Xcode Command Line Tools with `xcode-select --install` if needed.
 - **Windows** requires the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Build with Visual Studio C++ Build Tools, the Windows SDK and the native MSVC Rust toolchain.
@@ -30,16 +30,15 @@ sudo apt-get install build-essential pkg-config git libgtk-3-dev libssl-dev \
   dbus-daemon xvfb xauth desktop-file-utils squashfs-tools
 ```
 
-### macOS shortcut
+### Optional macOS shortcuts
 
-With rustup, Cargo and the developer tools available, run `./scripts/bootstrap-macos.sh smoke`. The [bootstrap script](../scripts/bootstrap-macos.sh) checks for a suitable Node 24 distribution, downloads and verifies Node 24.24.0 if needed, then runs `npm ci` and the smoke test. Downloaded tools stay in `target/bootstrap/`.
-
-Use `./scripts/bootstrap-macos.sh dev` for a normal `npm start` launch. Use `./scripts/bootstrap-macos.sh build` for an ad hoc signed local package. The build installs the pinned Rune CLI in the same directory if needed.
+Use `./scripts/bootstrap-macos.sh dev` for a direct Cargo launch. The optional `smoke` and `build` modes check for Node.js 24 and npm, then download and verify a compatible copy if needed. The `build` mode also installs the pinned Rune CLI for ad hoc packaging. Downloaded tools stay in `target/bootstrap/`.
 
 ## Test without using your profile
 
+Run the native tests with `cargo test --locked`. To see a temporary dashboard with sample Instances, use [Node.js 24 with npm](https://nodejs.org/en/download) for the smoke test. It needs no npm dependencies.
+
 ```bash
-npm ci --omit=optional --ignore-scripts
 npm run test:smoke
 ```
 
@@ -59,7 +58,7 @@ GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
 ## Run interactively
 
 ```bash
-npm start
+cargo run --locked --bin a0-launcher
 ```
 
 This runs the locked Rust binary. Rune builds the interface from the compiled Rust code. To use the setup guide from another checkout in development, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. It must contain `package.json` and `app/assets/setup-showcase/slides.json` with the six images. Development falls back to the current directory and then the source tree.
@@ -67,7 +66,7 @@ This runs the locked Rust binary. Rune builds the interface from the compiled Ru
 For a separate settings directory, set `A0_LAUNCHER_DATA_DIR` to an absolute path. This Bash command creates a temporary directory for the new profile.
 
 ```bash
-profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" npm start
+profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" cargo run --locked --bin a0-launcher
 ```
 
 This changes only the Launcher profile. It still uses the computer's Docker endpoints, A0 CLI and credential store. The directory remains after exit. Use the smoke test above for an isolated check.
@@ -96,12 +95,12 @@ Install the [Rune CLI](https://github.com/anomalyco/rune/blob/2788ea8382d6891764
 cargo install --locked --git https://github.com/anomalyco/rune --rev 2788ea8382d6891764d1df7f7755a65fdccd9c4a rune-cli
 rune --version
 rune pins check
-npm run check
+rune check -- --locked
 ```
 
 Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the project and lockfile. It does not check which CLI your shell found.
 
-Run `npm run dev` to rebuild and restart the app during development. Restart it after edits to the service or guide assets. Use `npm run test:native` to test Rust services, IPC and native controls without a display. Run `npm test` for packaging checks and the historical JavaScript comparison suite.
+Run `npm run dev` to rebuild and restart the app during development. Restart it after edits to the service or guide assets. Run `cargo test --locked` for Rust services, IPC and native controls without a display. Run `npm test` for packaging checks.
 
 ## Build a local package
 

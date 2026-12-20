@@ -76,10 +76,16 @@ Yes. Choose **Continue** to open the dashboard. The sidebar shows download progr
 
 In a packaged build, choose **Advanced → Diagnostics → Launcher updates → Details**. Enter a release version or leave the field blank for the current version, then choose **Download release…**. The app verifies the matching asset from its configured publisher. Installation needs separate confirmation. Save any open project files before proceeding.
 
+## Why are there JavaScript files?
+
+The operating system’s webview runs small scripts for [page events](../shell/instance_observer.js), [voice input](../src/service/overlay/voice.rs) and [Agent Zero’s update dialog](../src/service/tabs/self_update.js). Rust embeds those scripts in the executable. The packaged `package.json` records the app name, version and license.
+
+The [packaging scripts](../packaging/scripts/) and [desktop smoke test](../scripts/smoke.js) use Node.js 24 and its built-in modules. Cargo can run the app and native tests on its own. The [previous JavaScript service and its tests](https://github.com/TerminallyLazy/a0-launcher/tree/archive/javascript-reference/tests/reference) are archived with their original dependencies.
+
 ## How does the desktop integration work?
 
 - [Rune](../src/native/) draws every Launcher screen, including the editor, progress guide, detached tab headers, and A0 Tag. On macOS, Reduce Transparency and Increase Contrast select a solid sidebar.
-- [The Rust service](../src/service/mod.rs) runs as a separate process from the same executable. It handles profiles, Docker, releases, storage, registries and A0 CLI operations over private pipes. Node.js is used for development, packaging and tests.
+- [The Rust service](../src/service/mod.rs) runs as a separate process from the same executable. It handles profiles, Docker, releases, storage, registries and A0 CLI operations over private pipes. The service runs without Node.js.
 - [Wry](../src/instance.rs) hosts the individual Agent Zero pages using the operating system’s webview. Each Instance has a separate browser session. Detached headers can act only on their own Instance for tab-specific actions. Web pages get no Launcher API or Node access.
 
 See [Running the UI](running-ui.md) for setup and verification, and the [Rune CLI guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) for the pinned development tools.

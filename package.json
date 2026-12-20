@@ -7,7 +7,7 @@
     "start": "cargo run --locked --bin a0-launcher --",
     "dev": "rune dev",
     "check": "rune check",
-    "test": "node --test \"packaging/**/*.test.js\" && npm run test:reference",
+    "test": "node --test \"packaging/**/*.test.js\"",
     "test:native": "cargo test --locked",
     "test:smoke": "node scripts/smoke.js",
     "package": "npm run desktop:dir",
@@ -24,17 +24,10 @@
     "predesktop:dist:linux": "node scripts/write-build-info.js",
     "desktop:dist:linux": "node packaging/scripts/linux-package.js",
     "predesktop:dir": "node scripts/write-build-info.js",
-    "desktop:dir": "node packaging/scripts/host-package.js --dir",
-    "test:reference": "node --test \"tests/reference/**/*.test.js\" \"tests/reference/**/*.test.mjs\""
+    "desktop:dir": "node packaging/scripts/host-package.js --dir"
   },
   "author": "Agent Zero Team",
   "license": "MIT",
-  "devDependencies": {
-    "dockerode": "^4.0.9",
-    "semver": "^7.7.3",
-    "tar-stream": "^2.2.0",
-    "yauzl": "^2.10.0"
-  },
   "build": {
     "appId": "ai.agent0.launcher",
     "productName": "Agent Zero Launcher",

@@ -18,14 +18,15 @@ This fork has no published Rune release yet. You can [build a local installer](d
 
 ## Run from source
 
-Install [Rust, Node.js 24 and the platform prerequisites](docs/running-ui.md#platform-prerequisites). From the repository root, try the app in a temporary profile with sample Instances.
+Install [Rust and the platform prerequisites](docs/running-ui.md#platform-prerequisites). From the repository root, run
 
 ```bash
-npm ci --omit=optional --ignore-scripts
-npm run test:smoke
+cargo run --locked --bin a0-launcher
 ```
 
-Run `npm start` to use your normal profile. On startup, Launcher can install or update the [A0 CLI](docs/faq-integration.md#what-gets-installed-on-startup).
+This opens your normal profile and can install or update the [A0 CLI](docs/faq-integration.md#what-gets-installed-on-startup). Cargo builds and runs Launcher without Node.js, npm or the Rune CLI.
+
+The [isolated preview](docs/running-ui.md#test-without-using-your-profile) and installer scripts use [Node.js tooling](docs/faq-integration.md#why-are-there-javascript-files).
 
 ## Working with Instances
 
