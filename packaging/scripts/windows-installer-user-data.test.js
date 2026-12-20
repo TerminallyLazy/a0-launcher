@@ -103,7 +103,7 @@ test('native setup installs the worker, preserves settings on reinstall and remo
   const source = path.join(root, 'win-dir');
   const target = path.join(process.env.LOCALAPPDATA, 'Programs', name);
   const executable = path.join(target, name + '.exe');
-  const setup = path.join(root, 'setup.exe');
+  const setup = path.join(root, 'a0-launcher-windows-x64-fixture.exe');
   const uninstaller = 'Uninstall ' + product + '.exe';
   const options = { windowsHide: true, timeout: 60000 };
   t.after(() => fs.rm(root, { recursive: true, force: true }));

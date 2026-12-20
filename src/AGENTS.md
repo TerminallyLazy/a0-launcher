@@ -12,7 +12,7 @@
 
 Use the Rune revision in `.rune-pin.json` for both the framework and CLI. Preserve the matching Rust toolchain, lockfile and release version. Read the pinned Rune and Wry source before changing window integration.
 
-Keep all webviews on the UI thread. Create a browser only after its Rune slot is in a window. Drop it before its native parent. On macOS attach WKWebView to the slot. On Windows use the dedicated child HWND as the WebView2 parent so controller bounds follow WM_SIZE. On Linux run GTK on X11 or XWayland and use the same XID on the GTK display. Never reinterpret an XCB pointer as an Xlib display.
+Keep all webviews on the UI thread. Create a browser only after its Rune slot is in a window. Drop it before its native parent. On macOS attach WKWebView to the slot. On Windows use the dedicated child HWND as the WebView2 parent so controller bounds follow WM_SIZE. On Linux run GTK on X11 or XWayland and use the same XID on the GTK display. Never reinterpret an XCB pointer as an Xlib display. Apply the slot size to GTK on mount and resize, including when moving an Instance. Keep the Linux X11 overrides local to the host and restore desktop session preferences for its worker.
 
 Give every Instance its own isolated browser session. Restrict navigation, redirects, cookies and page operations to the authorized origin. A webview may report only bounded browser observations or the correlated result of a known host request. Do not install the Launcher bridge or the content protocol on an Instance. Do not weaken TLS or silently grant camera and microphone access.
 

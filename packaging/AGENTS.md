@@ -20,7 +20,8 @@ workflow in .github/workflows/build.yml.
 - release-asset-filters.yaml selects the public installer files.
 - platforms/macos/ owns the signed interpreter entitlements.
 - platforms/windows/ owns the NSIS installer, shutdown and recovery helpers,
-  and the legacy uninstaller fixture.
+  and the legacy uninstaller fixture. Keep the disposable installer filename
+  product-specific so NSIS rejects compatibility shim risks under /WX.
 
 ## Local contracts
 

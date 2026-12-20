@@ -12,7 +12,7 @@
       if (await match()) return;
       await pause(80);
     }
-    throw new Error(message);
+    throw new Error(message + ' (' + innerWidth + '×' + innerHeight + ')');
   }
 
   async function run() {

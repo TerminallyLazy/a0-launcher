@@ -74,6 +74,45 @@ fn mount_browser(builder: WebViewBuilder<'_>, slot: &NativeView) -> Result<WebVi
 struct Surface {
     web: Option<WebView>,
     slot: NativeView,
+    #[cfg(target_os = "linux")]
+    requested: Rc<std::cell::Cell<(u32, u32)>>,
+    #[cfg(target_os = "linux")]
+    applied: (u32, u32),
+}
+
+impl Surface {
+    fn element(&self, el: rune::El) -> rune::El {
+        let el = el.native_view(&self.slot);
+        // Rune sizes the X11 container, but Wry needs an explicit allocation
+        // for GTK inside the foreign window. Record the backing pixels so GTK
+        // can apply its own scaling independently of Rune.
+        #[cfg(target_os = "linux")]
+        let el = {
+            let requested = self.requested.clone();
+            el.on_layout_tx(move |_: &mut State, [_, _, w, h], tx| {
+                let pixels = |v: f32| (v * tx.scale()).round().max(1.) as u32;
+                requested.set((pixels(w), pixels(h)));
+                tx.live_only();
+            })
+        };
+        el
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resize(&mut self) -> Result<()> {
+        let size = self.requested.get();
+        if size != (0, 0)
+            && size != self.applied
+            && let Some(web) = &self.web
+        {
+            web.set_bounds(wry::Rect {
+                position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                size: wry::dpi::PhysicalSize::new(size.0, size.1).into(),
+            })?;
+            self.applied = size;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -89,6 +128,7 @@ struct Instance {
     origin: String,
     pending: Option<(u64, Value)>,
     detached: bool,
+    returning: bool,
     visible: bool,
 }
 
@@ -251,6 +291,7 @@ impl State {
                     .to_string(),
                 pending: Some((request, data.clone())),
                 detached: false,
+                returning: false,
                 visible: false,
             },
         );
@@ -305,21 +346,35 @@ impl State {
                     .visible = p["visible"] == true;
             }
             "instance.reattach" => {
-                self.instances
-                    .get_mut(key)
-                    .context("Instance closed")?
-                    .detached = false;
-                self.close_window(key);
+                let tab = self.instances.get_mut(key).context("Instance closed")?;
+                if !tab.detached {
+                    bail!("Instance already attached");
+                }
+                tab.detached = false;
+                tab.returning = true;
+                // A native parent can destroy its children on close. Keep it
+                // alive until Rune has reparented this slot to the main window,
+                // even when the dashboard has not sent its new bounds yet.
+                let old_window = self.remove_document(key).and_then(|doc| doc.window);
+                let id = key.to_owned();
                 self.focus(MAIN);
+                tx.after_presented(move |state: &mut Self, _, _| {
+                    if let Some(tab) = state.instances.get_mut(&id) {
+                        tab.returning = false;
+                    }
+                    if let Some(window) = old_window {
+                        window.close();
+                    }
+                });
             }
             "instance.close" => {
-                self.close_window(key);
                 if let Some(tab) = self.instances.remove(key)
                     && let Some((request, _)) = tab.pending
                 {
                     self.pipe()
                         .reply(Some(request), Err("Instance closed".into()));
                 }
+                self.close_window(key);
             }
             "window.focus" => self.focus(key),
             "tag.close" if key.starts_with("tag-") => self.close_window(key),
@@ -608,6 +663,15 @@ impl State {
                 Err(e) => pipe.reply(Some(id), Err(e.to_string())),
             }
             changed = true;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for doc in self.documents.values_mut() {
+                doc.surface.resize()?;
+            }
+            for tab in self.instances.values_mut() {
+                tab.surface.resize()?;
+            }
         }
         for key in failed {
             self.close_window(&key);

@@ -6,9 +6,17 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
+const BACKEND_KEYS: [&str; 2] = ["RUNE_UNIX_BACKEND", "GDK_BACKEND"];
+
+#[cfg(target_os = "linux")]
+static SESSION_BACKENDS: std::sync::OnceLock<[Option<std::ffi::OsString>; 2]> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
 pub fn init_linux() {
     // WebKitGTK opens its own Wayland connection. Rune's native view needs
     // an X11 child in the same display, including on an XWayland desktop.
+    SESSION_BACKENDS.get_or_init(|| BACKEND_KEYS.map(std::env::var_os));
     // SAFETY: first call in main(), before any threads or toolkit initialization.
     unsafe {
         std::env::set_var("RUNE_UNIX_BACKEND", "x11");
@@ -17,6 +25,20 @@ pub fn init_linux() {
     if gtk::init().is_err() {
         eprintln!("Agent Zero Launcher requires GTK 3 and an X11 or XWayland display.");
         std::process::exit(1);
+    }
+}
+
+// The X11 constraint is private to the native host. The worker, A0 CLI
+// and user-selected applications must see the original desktop session.
+#[cfg(target_os = "linux")]
+pub fn restore_session_backends(cmd: &mut std::process::Command) {
+    if let Some(values) = SESSION_BACKENDS.get() {
+        for (key, value) in BACKEND_KEYS.into_iter().zip(values) {
+            match value {
+                Some(value) => cmd.env(key, value),
+                None => cmd.env_remove(key),
+            };
+        }
     }
 }
 

@@ -122,11 +122,16 @@ fn splash(s: &Splash) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let key = cx
-        .window_key()
-        .and_then(|k| s.document_key(k))
-        .unwrap_or(MAIN)
-        .to_string();
+    let key = match cx.window_key() {
+        None | Some(MAIN) => MAIN,
+        // During reattachment the previous parent can render a final frame.
+        // Never move the main document into this retiring secondary window.
+        Some(window) => match s.document_key(window) {
+            Some(key) => key,
+            None => return el(),
+        },
+    }
+    .to_string();
     let (w, h) = cx.window_size();
     let Some(doc) = s.documents.get(&key).filter(|_| s.root.is_some()) else {
         return splash(&s.splash);
@@ -136,12 +141,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(Color::srgb(0x131313))
-        .child(
-            el().key("launcher")
-                .w_full()
-                .h_full()
-                .native_view(&doc.surface.slot),
-        );
+        .child(doc.surface.element(el().key("launcher").w_full().h_full()));
     for (id, tab) in &s.instances {
         let origin = if tab.detached && key == *id && tab.visible {
             Some((0., 47.))
@@ -155,20 +155,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         if let Some((x, y)) = origin.filter(|(x, y)| *x < w && *y < h) {
             root = root.child(
-                el().key(id.clone())
-                    .absolute(x, y)
-                    .size(w - x, h - y)
-                    .native_view(&tab.surface.slot),
+                tab.surface
+                    .element(el().key(id.clone()).absolute(x, y).size(w - x, h - y)),
             );
-        } else if tab.pending.is_some() && key == MAIN {
-            // Wry needs a mounted native parent before it can load. Keep this
-            // initial surface out of the tab area until its first document loads.
+        } else if (tab.pending.is_some() || tab.returning) && key == MAIN {
+            // Keep a mounted main-window slot while loading or returning
+            // from another window, before the renderer sends tab bounds.
             root = root.child(
-                el().key(id.clone())
-                    .absolute(0., h - 1.)
-                    .size(1., 1.)
-                    .inert()
-                    .native_view(&tab.surface.slot),
+                tab.surface.element(
+                    el().key(id.clone())
+                        .absolute(0., h - 1.)
+                        .size(1., 1.)
+                        .inert(),
+                ),
             );
         }
     }
