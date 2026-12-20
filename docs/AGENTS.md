@@ -15,7 +15,7 @@ This scope owns:
 - `res/launcher-installation.png` shows the walkthrough under Working with Instances.
 - `faq-integration.md` covers the Rune migration, profiles, passwords, trust, how Instance removal affects Host access and A0 Tag, updates and the relationship to Agent Zero.
 - `runtime-troubleshooting.md`: user-facing runtime detection and repair notes for Docker-compatible endpoints, Docker contexts, and setup fallback paths.
-- `release-todos.md`: current artifact, Windows runtime matrix, installer/updater, Instance-surface, and CLI release checks, with dated verification results. Keep observed verification limits explicit, especially simulated host absence and ARM64 packaging versus native execution.
+- `release-todos.md`: current artifact, Windows runtime matrix, installer/updater, Instance-surface, and CLI release checks, with dated verification results. Separate live backend checks from simulated window, file picker and credential responses. Keep observed verification limits explicit, especially simulated host absence and ARM64 packaging versus native execution.
 
 ## Local Contracts
 

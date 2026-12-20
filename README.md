@@ -8,9 +8,11 @@ Run [Agent Zero](https://github.com/agent0ai/agent-zero) locally with Docker or 
 
 ## Migration status
 
-**The launcher on `main` now runs on Rust and Rune.** Rune draws the Launcher, including the dashboard, tabs and project editor. The same executable runs the Rust backend. Only Agent Zero’s WebUI uses an isolated system webview. The app ships without Electron, Chromium or Node.js.
+**The Rust and Rune migration is on `main`.** Rune draws the dashboard, tabs, settings and project editor. The same executable runs the Rust backend. Only Agent Zero’s WebUI uses an isolated system webview. The app bundles no Electron, Chromium or Node.js runtime.
 
-[Package checks](docs/release-todos.md#native-desktop-verification) passed on macOS, Windows and Linux for x64 and ARM64. This fork has no published Rune release yet. You can [build a local installer](docs/running-ui.md#build-a-local-package) or run from source.
+[Package and credential checks](docs/release-todos.md#native-desktop-verification) passed on macOS, Windows and Linux for x64 and ARM64. [Live Mac testing](docs/release-todos.md#local-apple-silicon-checks) covered sign-in, chat, backup and restore.
+
+This fork has no published Rune release yet. You can [build a local installer](docs/running-ui.md#build-a-local-package) or run from source.
 
 **Switching from Electron?** Quit the old app and open this build manually. Launcher reuses your profile and workspaces. To restore automatic sign-in, [re-enter saved credentials](docs/faq-integration.md#why-is-automatic-sign-in-paused) once per Instance.
 

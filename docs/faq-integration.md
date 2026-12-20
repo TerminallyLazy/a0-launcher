@@ -46,7 +46,7 @@ The health check and the embedded page make separate connections. Under **Config
 
 During normal startup Launcher checks the official A0 CLI, installs it if missing or incompatible, and updates it when a newer release is available. The Instance menu changes from **Install A0 CLI** to **Open A0 CLI**. The separate Rune CLI is a development tool. Packaged apps do not need it.
 
-Installing the A0 CLI grants no Host access. Review the folder and permissions for each Instance before opening its UI. Only an enabled Instance with an open tab or detached window can use the outbound gateway. Closing it or choosing **Disconnect** ends the connection. New remote Instances require an explicit switch-on and folder choice. A0 Tag is off by default and uses the selected open Instance's existing connection.
+Installing the A0 CLI grants no Host access. Review the folder and permissions for each Instance before opening its UI. Only an enabled Instance with an open tab or detached window can use the outbound gateway. Closing it or choosing **Disconnect** ends the connection. New remote Instances require an explicit switch-on and folder choice. A0 Tag is off by default. It requires **Computer Use** on the selected open Instance’s Host access connection.
 
 The Launcher gateway first appeared in [A0 CLI 2.5](https://github.com/agent0ai/a0-connector/releases/tag/v2.5). Computer Use setup requires the separate capability introduced in [2.6](https://github.com/agent0ai/a0-connector/releases/tag/v2.6). Launcher checks what the installed CLI supports. On macOS you may need to grant Accessibility and Screen Recording access for the new executable. Use **Set up browser** to repair Browser support if requested.
 

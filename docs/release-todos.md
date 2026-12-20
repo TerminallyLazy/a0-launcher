@@ -4,31 +4,23 @@ This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No R
 
 ## Native desktop verification
 
-The [first fully native desktop check](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50653285365) passed on Linux x64, Windows x64 and macOS ARM64 at `a8929d9` on 2026-12-20. The synthetic browser checks verified which window owned the Instance after detaching and reattaching it. The six packaged checks were outside that run.
+The [hosted run at `7f0c1d3`](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50662059273) passed all ten jobs on 2026-12-20. The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) checks three development builds. Its six opt-in jobs also exercised the packaged interface and the native credential store with two disposable accounts on each platform and CPU.
 
-The [fully native package run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50654249117) at `60f4b9f` passed all ten jobs on 2026-12-20. The six package jobs ran the native interface on both x64 and ARM64 across macOS, Windows and Linux. The Mac jobs verified the disk images and launched the extracted ZIP. The Windows jobs installed, reinstalled, ran and removed isolated test installations. The Linux jobs exercised AppImage rollback and replacement. The Linux x64 runner also started, inspected, renamed, restarted and removed a disposable local container with the release-profile Rust service.
+| Platform | Packaged checks on x64 and ARM64 |
+| --- | --- |
+| macOS | Verified the disk image, launched the app from the ZIP and checked the updater's handling of ad hoc builds. |
+| Windows | Installed, launched, reinstalled and removed an isolated copy. |
+| Linux | Exercised AppImage replacement and rollback. The x64 job also ran the Rust service against a disposable Docker container. |
 
-On Apple Silicon the packaged native Launcher also displayed [Agent Zero’s WebUI](https://github.com/agent0ai/agent-zero/tree/a6e41ca5330af21371f15fc62798f09f0393eedb/webui) served over loopback. The login form and chat composer rendered in separate sessions at the same origin. Login and API responses were simulated. This check did not connect to a live Agent Zero backend.
+The hosted window tests use synthetic login pages to check session isolation, detaching and reattaching. The README images use sample data. Both images matched fresh captures of the signed Mac build pixel for pixel, including the opaque title bar and original wordmark.
 
-Exercise the 800 × 600 layout, the native onboarding and connection forms, and the project editor with a disposable test file. Drag a live tab, cancel with Escape and check keyboard selection. Confirm reload, detached access controls, reattachment and the installation guide. Check both Mac renderers for the original wordmark and an opaque title bar.
+### Local Apple Silicon checks
 
-A local Apple Silicon check also used a [real Agent Zero backend](https://github.com/agent0ai/agent-zero/commit/2b0b3a416d80638379dc575798a4174ab4d3e1d9) in a disposable Linux VM with no host mounts. The packaged service pulled the official ARM64 image, created an Instance and retained its workspace through removal and recreation. Local and saved-remote sign-in reached the same loopback server. A0 CLI 2.17 connected, disconnected and reconnected with all Host access scopes disabled. Native callback and credential storage responses were simulated for this service check. A separate CLI request using the Launcher’s A0 Tag response format completed with a local Ollama model.
+A local Developer ID build at `1379d4f` used [Agent Zero 2.16](https://github.com/agent0ai/agent-zero/commit/2b0b3a416d80638379dc575798a4174ab4d3e1d9) in a disposable Linux VM with no host mounts. The app, update ZIP contents and disk image passed signature checks. Rune refused a different signing team and an unnotarized update from the same team. A successful notarized update remains unverified.
 
-## Rust service verification
-
-The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) runs the native Rust tests, separate JavaScript reference tests and real window checks. Match the commit and branch to the build under review. The six packaged jobs are opt-in. Confirm that each ran before claiming package coverage.
-
-The [first full Rust package run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50641708576) passed all ten jobs at `ab1e172` on 2026-12-20. It covered x64 and ARM64 packages on macOS, Windows and Linux. The desktop checks used synthetic Instances. The Linux x64 runner separately tested the release-profile Rust service against a disposable Docker fixture. This run predates the wordmark and Instance filter changes.
-
-## Earlier Rune verification on 2026-12-20
-
-These historical runs used the earlier Node service. They cover the initial Rune shell.
-
-[The first complete fork run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50617369310) at `4f7e26d` passed ten jobs. It ran three native development builds and six packaged tests on x64 and ARM64 across macOS, Windows and Linux. Each GUI test used a synthetic login and verified isolated same-origin tabs through detach and reattachment. The Windows x64 job exercised NSIS recovery and reinstall with disposable profiles. That run used the extracted AppImage and Windows directory build. It did not install a signed update or access a real user profile.
-
-[The expanded fork run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50624649313) at `1e5ba79` passed all ten jobs. It also ran the Mac CPU renderer, launched reinstalled copies on both Windows CPUs and exercised AppImage replacement and rollback on both Linux CPUs. The packaged Linux x64 worker used a local test image on the hosted Docker engine to verify inventory, a read-only workspace, logs and container lifecycle.
-
-The subsequent splash fix was checked on Apple Silicon with [Agent Zero’s actual WebUI](https://github.com/agent0ai/agent-zero/tree/a6e41ca5330af21371f15fc62798f09f0393eedb/webui) and its plugin assets served on loopback. The Mac app rendered the login form and chat composer. With the composer focused, Cmd+1 selected Launcher and Cmd+3 returned to the same signed-in tab. The Self Update dialog opened after a simulated three-second startup delay. Login, API and socket responses were synthetic. The fixture did not start an Agent Zero backend or install an update. The automated [desktop fixture](../scripts/smoke.js) exercises [the splash document replacement](https://github.com/agent0ai/agent-zero/blob/a6e41ca5330af21371f15fc62798f09f0393eedb/webui/splash.html#L54-L72) with local test HTML.
+- **WebUI** — Manual login and chat used the real backend and a local model. A reply arrived in a detached window and survived reattachment and reload. Reopening a closed tab required login again.
+- **Workspace** — The packaged service created an Instance from the official ARM64 image. Stopping it preserved its settings. Removing it cleared the matching Host access entry and kept the named volume. Recreating it recovered a marker file. Backup and Restore used simulated file pickers and a separate destination volume. All 55 restored files matched the archive by SHA-256.
+- **Sign-in and Host access** — Local and saved remote entries pointed to the same loopback server. With a temporary in-memory credential store and simulated window callbacks, each signed in and reconnected an A0 CLI 2.17 gateway. All five host permissions stayed off. Direct CLI requests exercised the A0 Tag response format separately. Live control of a user's desktop remains unverified.
 
 ## Source and artifacts
 
