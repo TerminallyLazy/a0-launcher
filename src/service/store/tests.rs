@@ -385,6 +385,8 @@ async fn remote_grants_follow_origins_and_removed_ids_cannot_be_edited() -> Resu
                 .await?;
             let id = text(&first["id"]);
             let key = format!("remote:{id}");
+            let other_tag = json!({"version":1,"enabled":true,"instanceKey":"local:ab","defaultProfile":"test"});
+            s.store("writeSettings", json!([{"a0Tag":other_tag}])).await?;
             s.store("writeInstanceHostAccess", json!(["remote", id, {
         "configured":true,"masterEnabled":true,"folder":"/fixture","scopes":{"files":true}
     }])).await?;
@@ -409,8 +411,31 @@ async fn remote_grants_follow_origins_and_removed_ids_cannot_be_edited() -> Resu
                 assert_eq!(host["folder"], "/fixture");
                 assert_eq!(s.cached.borrow()["hostAccess"]["instances"][&key], *host);
             }
+            s.settings_action("clearRemoteInstanceCredentials", &json!({"id":id}))
+                .await?;
+            let saved = s.store("readProfile", json!([])).await?;
+            assert_eq!(saved["hostAccess"]["instances"][&key]["folder"], "/fixture");
             s.settings_action("deleteRemoteInstance", &json!({"id":id}))
                 .await?;
+            let saved = s.store("readProfile", json!([])).await?;
+            for state in [&saved, &*s.cached.borrow()] {
+                assert!(state["hostAccess"]["instances"].get(&key).is_none());
+                assert_eq!(state["a0Tag"], other_tag);
+                assert_eq!(state["remoteInstances"], json!([]));
+            }
+            // A form that was already open must not resurrect the deleted key.
+            // Another saved target can remain selected while its Engine is offline.
+            let stale = json!({"enabled":true,"instanceKey":key,"defaultProfile":"test"});
+            for (tag, accepted) in [(stale, false), (other_tag.clone(), true)] {
+                let reply = s.settings_action("setSettings", &json!({
+                    "a0Tag":tag,
+                    "portPreferences":{"ui":39001,"ssh":39002}
+                })).await?;
+                assert_eq!(reply["saved"]["a0Tag"], accepted);
+                assert_eq!(reply["saved"]["portPreferences"], true);
+                assert_eq!(s.store("readA0TagSettings", json!([])).await?, other_tag);
+                assert_eq!(s.cached.borrow()["a0Tag"], other_tag);
+            }
             for action in ["updateRemoteInstance", "clearRemoteInstanceCredentials"] {
                 assert_eq!(
                     code(

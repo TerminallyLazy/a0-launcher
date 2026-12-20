@@ -171,6 +171,32 @@ fn replace(state: &mut Value, field: &str, value: Value) -> Value {
     value
 }
 
+// Edit the raw profile in place. Rebuilding all grants from the normalized
+// snapshot would discard unrelated fields and entries beyond the read limit.
+pub(super) fn remove_instance_access(state: &mut Value, kind: &str, id: &str) -> bool {
+    let mut changed = false;
+    if let Some(grants) = state
+        .get_mut("hostAccess")
+        .and_then(|host| host.get_mut("instances"))
+        .and_then(Value::as_object_mut)
+    {
+        let before = grants.len();
+        grants.retain(|key, _| {
+            !key.split_once(':')
+                .is_some_and(|(k, saved)| k == kind && saved.trim() == id)
+        });
+        changed = grants.len() != before;
+    }
+    if text(&state["a0Tag"]["instanceKey"]).trim() == format!("{kind}:{id}") {
+        let tag = &mut state["a0Tag"];
+        tag["enabled"] = false.into();
+        tag["instanceKey"] = "".into();
+        tag["defaultProfile"] = "".into();
+        changed = true;
+    }
+    changed
+}
+
 impl Service {
     pub async fn store(&self, action: &str, args: Value) -> Result<Value> {
         let base = self.data.join("docker_manager");
@@ -301,6 +327,15 @@ impl Service {
             }
             "writeSettings" => preferences::settings(state, input),
             "writeInstanceHostAccess" => preferences::set_instance_host_access(state, &args)?,
+            "deleteLocalInstanceAccess" => {
+                let Some(id) = instances::instance_id(text(input), false) else {
+                    return Ok(false.into());
+                };
+                if !remove_instance_access(state, "local", id) {
+                    return Ok(false.into());
+                }
+                true.into()
+            }
             "readRemoteInstances" => return Ok(Value::Array(instances::remotes(state))),
             "writeRemoteInstance" => instances::save_remote(state, input)?,
             "readLocalInstanceNames" => return Ok(instances::names(state)),

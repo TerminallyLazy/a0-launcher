@@ -299,6 +299,7 @@ impl Service {
             if remotes.len() == before {
                 return Err(not_found());
             }
+            super::remove_instance_access(&mut profile.state, "remote", id);
         }
         let removed = profile
             .state

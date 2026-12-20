@@ -218,6 +218,13 @@ impl Service {
         });
     }
 
+    pub(super) async fn forget_tag_target(&self, key: &str) {
+        if self.tag.config.borrow()["instanceKey"] == key {
+            self.tag.profiles.borrow_mut().clear();
+            self.sync_tag(&json!({"enabled":false})).await;
+        }
+    }
+
     pub(super) async fn sync_tag(&self, config: &Value) {
         if !self.tag_available() {
             return;

@@ -13,7 +13,7 @@ This scope owns:
 - `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging and Linux diagnostics. Keep Rune CLI installation and keyboard shortcuts here so the README can stay focused on migration status and first launch.
 - `res/launcher-dashboard.png` is the full dashboard below the README title.
 - `res/launcher-installation.png` shows the walkthrough under Working with Instances.
-- `faq-integration.md` covers the Rune migration, profiles, passwords, trust, Host access, updates and the relationship to Agent Zero.
+- `faq-integration.md` covers the Rune migration, profiles, passwords, trust, how Instance removal affects Host access and A0 Tag, updates and the relationship to Agent Zero.
 - `runtime-troubleshooting.md`: user-facing runtime detection and repair notes for Docker-compatible endpoints, Docker contexts, and setup fallback paths.
 - `release-todos.md`: current artifact, Windows runtime matrix, installer/updater, Instance-surface, and CLI release checks, with dated verification results. Keep observed verification limits explicit, especially simulated host absence and ARM64 packaging versus native execution.
 

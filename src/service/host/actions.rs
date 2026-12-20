@@ -53,9 +53,15 @@ impl Service {
     async fn set_host_config(&self, surface: &str, body: &Value) -> Result<Value> {
         let _guard = self.settings_gate.lock().await;
         let tab_id = text(&body["tabId"]);
-        let target = save_target(&self.tab(tab_id), body, surface)?;
+        let tab = self.tab(tab_id);
+        let target = save_target(&tab, body, surface)?;
         let kind = text(&target["kind"]);
         let id = text(&target["id"]);
+        if tab.is_null() {
+            // A dashboard form can outlive its Instance. Resolve it while
+            // holding the same gate as removal, before saving a new grant.
+            self.require_instance(kind, id).await?;
+        }
         let key = host_access::host_access_instance_key(kind, id);
         let settings = self.store("readHostAccessSettings", json!([])).await?;
         let previous = computer_allowed(&settings["instances"][&key]);

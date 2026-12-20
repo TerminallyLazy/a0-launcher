@@ -21,6 +21,50 @@ fn synchronized_gateway_can_update_scopes_but_stale_startup_echo_cannot() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn unopened_remote_card_must_still_exist_when_its_grant_is_saved() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let app = Service::fixture(base.path());
+    let instance = app
+        .settings_action("addRemoteInstance", &json!({"url":"https://offline.test"}))
+        .await?;
+    let id = text(&instance["id"]);
+    let key = format!("remote:{id}");
+    // Add Instance submits Host access separately, even before the dashboard
+    // has a full inventory. No connection to the remote is required.
+    let mut form =
+        json!({"kind":"remote","id":id,"config":{"configured":true,"masterEnabled":true}});
+    let saved = app
+        .host_action("main", "setInstanceHostAccess", &form)
+        .await?;
+    assert_eq!(saved["key"], key);
+    form["tabId"] = id.into();
+    let deletion = json!({"id":id});
+    let (removed, stale) = tokio::join!(
+        biased;
+        app.settings_action("deleteRemoteInstance", &deletion),
+        app.host_action("main", "setInstanceHostAccess", &form),
+    );
+    removed?;
+    assert_eq!(code(&stale.unwrap_err()), "INSTANCE_NOT_FOUND");
+    let profile = app.store("readProfile", json!([])).await?;
+    assert!(profile["hostAccess"]["instances"].get(&key).is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unopened_local_card_requires_a_container_identity() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let app = Service::fixture(base.path());
+    let form = json!({"kind":"local","id":"not-a-container","config":{"configured":true}});
+    let result = app
+        .host_action("main", "setInstanceHostAccess", &form)
+        .await;
+    assert_eq!(code(&result.unwrap_err()), "INVALID_CONTAINER_ID");
+    assert!(!base.path().join("docker_manager/state.json").exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn disconnect_during_preparation_survives_settings_and_retry_until_reconnect() {
     LocalSet::new()
         .run_until(async {

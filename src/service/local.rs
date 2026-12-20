@@ -69,8 +69,15 @@ impl Service {
     }
 
     pub(super) async fn forget_local(&self, id: &str) {
-        self.close_instance("local", id);
-        self.invalidate_health(&format!("local:{id}"));
+        let _gate = self.settings_gate.lock().await;
+        if self
+            .store("deleteLocalInstanceAccess", json!([id]))
+            .await
+            .is_err()
+        {
+            eprintln!("Unable to clear access settings for a deleted local Instance.");
+        }
+        self.forget_instance_state("local", id).await;
         for action in [
             "deleteLocalInstanceName",
             "deleteLocalInstanceAppearance",
@@ -226,6 +233,12 @@ mod tests {
             .run_until(async {
                 let profile = tempfile::tempdir().unwrap();
                 let app = Service::fixture(profile.path());
+                let path = profile.path().join("docker_manager/state.json");
+                let settings = json!({
+                    "hostAccess":{"installationId":"test","instances":{"local:ab":{"configured":false,"masterEnabled":false}}},
+                    "a0Tag":{"enabled":true,"instanceKey":"local:ab","defaultProfile":"test"}
+                });
+                app.store("writeJson", json!([path,settings])).await.unwrap();
                 app.fixture_tab("one", "local:ab");
                 app.fixture_tab("two", "local:cd");
                 app.start_gateway("one", false);
@@ -242,8 +255,66 @@ mod tests {
                     assert_eq!(app.gateway_epoch("local:ab") == 0, status == 204);
                     assert_eq!(app.tab("two")["containerId"], "cd");
                 }
+                assert_eq!(app.store("readJson", json!([path,null])).await.unwrap(), settings);
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn only_confirmed_deletion_forgets_the_exact_local_grant_and_tag() -> Result<()> {
+        use crate::service::engine::tests::{fixture, reply};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = tempfile::tempdir()?;
+                let app = Service::fixture(root.path());
+                let path = root.path().join("docker_manager/state.json");
+                let original = json!({
+                    "onboarding":"complete",
+                    "hostAccess":{"installationId":"fixture","defaults":{"future":true},"instances":{
+                        "local:ab":{"configured":true,"masterEnabled":false},
+                        "local:abc":{"configured":true,"future":"kept"},
+                        "remote:ab":{"configured":true}
+                    }},
+                    "a0Tag":{"enabled":true,"instanceKey":"local:ab","defaultProfile":"test","future":1}
+                });
+                app.store("writeJson", json!([path, original])).await?;
+                let row = json!({"containerId":"ab"});
+                *app.cached.borrow_mut() = original.clone();
+                app.cached.borrow_mut()["containers"] = json!([row,{"containerId":"abc"}]);
+                app.cached.borrow_mut()["retainedInstances"] = json!([row]);
+                app.sync_tag(&original["a0Tag"]).await;
+                let (engine, server) = fixture().await;
+                for status in [500, 204] {
+                    let (result, _) = tokio::join!(
+                        app.delete_local(&engine, &row, false),
+                        reply(&server, "DELETE /containers/ab?force=true", status, b"")
+                    );
+                    let saved = app.store("readJson", json!([path, null])).await?;
+                    let cached = app.cached.borrow();
+                    let tag = app.public_tag(&cached["a0Tag"]);
+                    if status == 500 {
+                        assert!(result.is_err());
+                        assert_eq!(saved, original);
+                        assert_eq!(cached["containers"][0], row);
+                        assert_eq!(cached["retainedInstances"][0], row);
+                        assert_ne!(tag["status"], "disabled");
+                    } else {
+                        result?;
+                        let mut expected = original.clone();
+                        expected["hostAccess"]["instances"].as_object_mut().unwrap().shift_remove("local:ab");
+                        expected["a0Tag"] = json!({"enabled":false,"instanceKey":"","defaultProfile":"","future":1});
+                        expected["updatedAt"] = saved["updatedAt"].clone();
+                        assert_eq!(saved, expected);
+                        assert_eq!(cached["containers"], json!([{"containerId":"abc"}]));
+                        assert_eq!(cached["retainedInstances"], json!([]));
+                        assert_eq!(tag["status"], "disabled");
+                    }
+                    assert_eq!(cached["hostAccess"], saved["hostAccess"]);
+                    assert_eq!(cached["a0Tag"], saved["a0Tag"]);
+                }
+                Ok(())
+            })
+            .await
     }
 
     #[tokio::test]

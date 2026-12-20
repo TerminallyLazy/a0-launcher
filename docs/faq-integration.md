@@ -20,7 +20,9 @@ An older profile named `Agent Zero Launcher` can also be reused. If both folders
 
 Local workspaces usually live under `~/agent-zero` or in named Docker volumes. Use **Backup** and **Restore** for the data mounted at `/a0/usr`. A profile copy alone does not include these workspaces or the operating system's saved passwords.
 
-When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** also remove the selected storage. If you mount a folder directly, Launcher asks for confirmation on each creation.
+Removing an Instance clears its Host access settings. If A0 Tag used that Instance, choose a new one in Settings to turn A0 Tag back on. Stopping an Instance keeps both choices.
+
+For a local Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** also remove the selected storage. If you mount a folder directly, Launcher asks for confirmation on each creation.
 
 ## What does Clone copy?
 
