@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The packaging scripts build a Rune desktop launcher and its private Node worker.
+The packaging scripts build a Rune desktop launcher with a Rust service.
 They produce local artifacts only. GitHub Release upload belongs to the tagged
 workflow in .github/workflows/build.yml.
 
@@ -10,15 +10,14 @@ workflow in .github/workflows/build.yml.
 
 - scripts/desktop-builder.js validates the native toolchain, compiles the locked
   Cargo target, invokes Rune, then runs the platform installer tools.
-- scripts/tooling.js locates official Node.js and NSIS distributions.
-- scripts/worker-resources.js stages the worker and its production dependencies.
+- scripts/tooling.js runs build tools and locates NSIS.
+- scripts/desktop-resources.js stages and verifies static browser resources.
 - scripts/bundle-receipt.js verifies Rune receipts and generates update metadata.
 - scripts/host-package.js and the platform entry points own the local CLI.
 - scripts/release-version.js normalizes release tags.
 - scripts/release-metadata*.js and scripts/release-assets-stage.js merge the
   platform metadata and prepare the exact canonical release manifest.
 - release-asset-filters.yaml selects the public installer files.
-- platforms/macos/ owns the signed interpreter entitlements.
 - platforms/windows/ owns the NSIS installer, shutdown and recovery helpers,
   and the legacy uninstaller fixture. Keep the disposable installer filename
   product-specific so NSIS rejects compatibility shim risks under /WX.
@@ -26,8 +25,7 @@ workflow in .github/workflows/build.yml.
 ## Local contracts
 
 Read identity and release metadata from the root package.json. Use the root
-Cargo.lock, rust-toolchain.toml and .rune-pin.json. The official Node 24
-distribution and its LICENSE are required. Build on the matching host OS and
+Cargo.lock, rust-toolchain.toml and .rune-pin.json. Node 24 runs the build scripts. Build on the matching host OS and
 CPU. The supported architectures are x64 and arm64. A dry run can inspect
 another architecture without starting a build.
 
@@ -35,20 +33,22 @@ another architecture without starting a build.
     npm run desktop:dist
     npm run desktop:dist:linux -- --dry-run --arch x64
 
-Keep output in dist/desktop/<platform>/<arch>/. Install production dependencies
-from the root lockfile in a fresh staging directory without scripts, optional
-add-ons, development tools or .bin links. Bundle the interpreter, licenses,
-package.json, node_modules, app and shell together in the launcher directory.
-Its parent is Contents/Resources on macOS, usr/share/a0-launcher on Linux and
-the executable directory on Windows. Keep src/worker.rs synchronized. Validate
-bundled imports without starting Docker, the A0 CLI or a real user profile.
+Keep output in dist/desktop/<platform>/<arch>/. The launcher
+resource directory contains LICENSE, minimal package identity, the static app,
+build information, the icon and the three A0 Tag overlay assets. The desktop
+executable also runs the private Rust service. Reject any Node executable,
+modules, service scripts, development tools or links. The resource directory’s
+parent is Contents/Resources on macOS, usr/share/a0-launcher on Linux and
+the executable directory on Windows. Keep src/worker.rs synchronized. Verify
+resources twice, in staging and in the assembled bundle, without starting
+Docker, the A0 CLI or a real user profile.
 
 Keep public versions short when the patch is zero. For example, v1.11 produces
 1.11 in the packaged package.json and filenames, and 1.11.0 in native platform
 metadata and update indexes. A0_LAUNCHER_APP_VERSION and A0_LAUNCHER_RELEASE_TAG
 come from the tagged source. Leave the checkout unchanged.
 
-On macOS, sign the interpreter before assembling the app. Local builds use
+On macOS, let Rune sign the assembled app. Local builds use
 ad hoc signatures by default. Use APPLE_SIGN_IDENTITY for Developer ID and
 APPLE_NOTARY_PROFILE or Rune's notary key environment variables for notarization.
 SKIP_SIGNING=1 selects the ad hoc path. Keep secrets out of TOML, logs and
@@ -72,6 +72,7 @@ On Windows, build.rs embeds shell/assets/icon.ico and the platform version
 directly in a0-launcher.exe with winresource. Use NSIS 3.13 and the existing
 per-user GUID. MAKENSIS can override the compiler location.
 Only stop processes whose full executable path belongs to the installation.
+Include any old private Node worker only for upgrade shutdown.
 Close them before preserving settings. Legacy uninstallers can remove both
 %APPDATA%\a0-launcher and %APPDATA%\Agent Zero Launcher, even on upgrades.
 Before running the previous uninstaller, rename each existing directory to
@@ -113,7 +114,7 @@ Exercise the native directory build when changing resources. The dedicated
 hosted Windows CI step runs both the destructive legacy-uninstaller simulation
 and setup, reinstall and uninstall. Pass only fresh fixture GUIDs for identity.
 When A0_INSTALLER_BUNDLE selects this checkout's native Windows package output,
-stage an isolated copy, then smoke the real installed worker after reinstall.
+stage an isolated copy, then smoke the installed Rust service after reinstall.
 Keep the release installer and the original bundle unchanged.
 fixture-identity.nsh derives the two test profile names at compile time.
 Isolate TEMP and TMP for setup, reinstall and uninstall. Give the copied

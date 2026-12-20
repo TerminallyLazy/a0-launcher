@@ -12,6 +12,8 @@ hot = ["rune/hot"]
 anyhow = "1"
 dirs = "6"
 getrandom = "0.4"
+libc = "0.2"
+hex = "0.4"
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "2788ea8382d6891764d1df7f7755a65fdccd9c4a", default-features = false, features = ["in-app"] }
 tempfile = "3"
 mime_guess = "2"
@@ -21,13 +23,37 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "2788ea8382d6891764d1d
     "text-full", "icons", "embedded-sans", "macos-standard-menus", "png", "accessibility"
 ] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+flate2 = "1"
+fs2 = "0.4"
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12.28", default-features = false, features = ["native-tls", "rustls-tls-webpki-roots", "stream", "json", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = "0.103"
+webpki-roots = "1"
+x509-parser = { version = "0.18", features = ["verify"] }
+semver = "1"
+sha2 = "0.11"
+tar = "0.4"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "io-util", "rt", "codec"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 url = "2"
 wry = "=0.58.2"
 
+[dev-dependencies]
+rcgen = "0.14"
+
 [target.'cfg(windows)'.dependencies]
+socket2 = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading",
+    "Win32_System_JobObjects", "Win32_Security",
     "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"
 ] }
 webview2-com = "0.39"

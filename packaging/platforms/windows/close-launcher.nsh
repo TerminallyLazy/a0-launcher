@@ -32,6 +32,7 @@ Function ${PREFIX}CloseLauncher
       ${If} $6 != 0
         ${If} $5 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
         ${OrIf} $5 == "$INSTDIR\${PRODUCT_NAME}.exe"
+        ; Stop workers left by older Launcher versions during an upgrade.
         ${OrIf} $5 == "$INSTDIR\launcher\node.exe"
           StrCpy $R2 1
           ${If} $R1 == 0

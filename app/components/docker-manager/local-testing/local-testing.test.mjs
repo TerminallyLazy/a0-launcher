@@ -328,11 +328,11 @@ test('background operation labels use running progress messages', () => {
 test('running Instance menu uses Docker native forced restart', async () => {
   const [rendererSource, managerSource] = await Promise.all([
     readFile(new URL('./local-testing.js', import.meta.url), 'utf8'),
-    readFile(new URL('../../../../shell/docker_manager/index.js', import.meta.url), 'utf8')
+    readFile(new URL('../../../../src/service/local.rs', import.meta.url), 'utf8')
   ]);
   assert.match(rendererSource, /menuButton\("restart_alt", "Restart"/);
   assert.match(rendererSource, /restartLocalInstance\?\.\(containerId\)/);
-  assert.match(managerSource, /restartContainer\(target\.containerId, \{ t: 0 \}\)/);
+  assert.match(managerSource, /\.call\(\s*"restartContainer",\s*json!\(\[id,\s*\{\s*"t"\s*:\s*0\s*\}\]\)/);
 });
 
 test('delete dialog storage model exposes folder choices and platform opener labels', () => {

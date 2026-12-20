@@ -22,7 +22,7 @@ struct Download {
 // is running under x64 emulation. Resolve that same CPU for selection and
 // again at the privileged path check.
 #[cfg(windows)]
-fn update_arch() -> Result<&'static str> {
+pub(crate) fn update_arch() -> Result<&'static str> {
     use windows_sys::Win32::System::{
         SystemInformation::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64},
         Threading::{GetCurrentProcess, IsWow64Process2},
@@ -39,7 +39,7 @@ fn update_arch() -> Result<&'static str> {
 }
 
 #[cfg(not(windows))]
-fn update_arch() -> Result<&'static str> {
+pub(crate) fn update_arch() -> Result<&'static str> {
     match std::env::consts::ARCH {
         "x86_64" => Ok("x64"),
         "aarch64" => Ok("arm64"),

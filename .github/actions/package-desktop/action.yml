@@ -1,5 +1,5 @@
 name: Package and smoke test Rune desktop
-description: Build the native distribution and exercise its bundled worker with an isolated profile
+description: Build the native distribution and exercise its Rust service with an isolated profile
 inputs:
   platform:
     description: Packaging platform (linux, macos or windows)
@@ -43,7 +43,7 @@ runs:
           echo "APPIMAGE_RUNTIME_FILE=$RUNNER_TEMP/runtime"
         } >> "$GITHUB_ENV"
 
-    - name: Package the Rune launcher and worker
+    - name: Package the Rune launcher and Rust service
       shell: bash
       env:
         PLATFORM: ${{ inputs.platform }}

@@ -24,24 +24,6 @@ function capture(file, args, options = {}) {
   }).trim();
 }
 
-// Use npm's JS entry point so Windows never has to invoke npm.cmd through a shell.
-function nodeDistribution() {
-  const bin = path.dirname(process.execPath);
-  const root = process.platform === "win32" ? bin : path.dirname(bin);
-  const npm = path.join(root, process.platform === "win32" ? "" : "lib", "node_modules/npm/bin/npm-cli.js");
-  const license = path.join(root, "LICENSE");
-  if (process.versions.node.split(".")[0] !== "24" || !fs.existsSync(npm) || !fs.existsSync(license)) {
-    throw new Error("Package with the official Node.js 24 distribution including npm and LICENSE.");
-  }
-  if (process.platform === "darwin") {
-    const libraries = capture("otool", ["-L", process.execPath]).split("\n").slice(1);
-    if (libraries.some((line) => !/^\s*\/(?:usr\/lib|System\/Library)\//u.test(line))) {
-      throw new Error("The Node binary links non-system libraries. Use the official standalone Node.js distribution.");
-    }
-  }
-  return { npm, license };
-}
-
 function nsisCompiler() {
   if (process.env.MAKENSIS) return process.env.MAKENSIS;
   if (process.platform === "win32") {
@@ -54,4 +36,4 @@ function nsisCompiler() {
   return "makensis";
 }
 
-module.exports = { PROJECT_ROOT, capture, nodeDistribution, nsisCompiler, run };
+module.exports = { PROJECT_ROOT, capture, nsisCompiler, run };

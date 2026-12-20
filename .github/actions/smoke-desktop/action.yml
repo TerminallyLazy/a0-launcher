@@ -83,7 +83,7 @@ runs:
           (cd "$staging" && "${files[0]}" --appimage-extract >/dev/null)
           ldd "$staging/squashfs-root/usr/bin/a0-launcher"
           if [[ "${A0_RUN_DOCKER_FIXTURE:-}" == 1 ]]; then
-            "$staging/squashfs-root/usr/share/a0-launcher/launcher/node" scripts/smoke-docker.js
+            node scripts/smoke-docker.js
           fi
           # Use the same no-FUSE path as Rune's staged version probe, then
           # smoke the runtime with its real APPDIR and APPIMAGE environment.

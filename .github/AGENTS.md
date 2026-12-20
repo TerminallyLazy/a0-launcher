@@ -27,9 +27,11 @@ and release content.
   pushes to `TerminallyLazy/a0-launcher` branch `codex/migrate-to-rune` also
   runs all six release targets in verify.yml. Match build.yml's matrix. Use the
   checkout's package version, ad hoc macOS signatures and unsigned Windows and
-  Linux packages. Verify the installed worker under disposable Windows identities
+  Linux packages. Verify the installed Rust service under disposable Windows identities
   on both CPUs. Exercise AppImage replacement and rollback using only temporary
   copies. Limit the opt-in Docker fixture to a hosted Linux x64 fork job.
+  Run the Rust release-profile integration test separately from AppImage UI
+  smoke. Only the test executable contains the Docker fixture.
   Never upload files, create tags or publish from verification.
 - workflows/build.yml owns the six-platform release matrix and final upload.
 - workflows/bundle-content.yml produces content.json as a reusable workflow,
@@ -55,7 +57,7 @@ shell commands free of interpolated user input and generated secrets.
 
 The content job packages app/ from the same source commit. Exclude hidden
 files, tests and AGENTS.md. Reject symlinks. Use the release_tag property and
-UTF-8 or base64 file entries expected by shell/content.js. Check the required
+UTF-8 or base64 file entries expected by src/service/releases/content.rs. Check the required
 files, 4096-entry limit and 48 MiB download limit. Pass the result to
 the release job for one upload with the desktop artifacts. GitHub suppresses
 automatic release events created with the workflow token. Keep the explicit

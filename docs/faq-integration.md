@@ -62,15 +62,15 @@ On macOS, a replaceable Developer ID build requires an update from the same sign
 
 ## Can I keep working while an update downloads?
 
-Yes. Choose **Continue** to open the dashboard. The header keeps the download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them. If the system cannot open an installer, you can try the handoff again. Launcher rechecks the download and asks for confirmation again.
+Yes. Choose **Continue** to open the dashboard. The sidebar shows download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them. If the system cannot open an installer, you can try the handoff again. Launcher rechecks the download and asks for confirmation again.
 
 ## How does the desktop integration work?
 
-[Rune's migration guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/ELECTRON.md) describes its desktop APIs. Launcher combines a native window with existing web content and a private worker.
+[Rune's migration guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/ELECTRON.md) describes its desktop APIs. Launcher combines native controls, the existing web interface and a private Rust service.
 
-- [Rune](../src/) owns the event loop, startup screen, windows, shortcuts, dialogs and system services. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard and Instance pages in separate platform webviews.
+- [Rune](../src/) owns the event loop, startup screen, windows, shortcuts, dialogs, dashboard navigation, aggregate health, refresh, updates, and local and remote Instance actions. On macOS, Reduce Transparency and Increase Contrast select an opaque sidebar. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard and Instance pages in separate platform webviews.
 - [The dashboard](../app/) reuses [A0 UI Core](../app/a0ui/) styles, local fonts, Alpine stores, modals, the `<x-component>` loader and Ace editor. The native [asset handler](../src/content.rs) serves trusted files via `a0app://content/`. On Windows, WebView2 represents this as `http://a0app.content/`. No local HTTP server is needed to serve the dashboard.
-- [The worker](../shell/main.js) communicates with the native host over private pipes. [Docker Manager](../shell/docker_manager/) handles Instances, releases and Storage volumes. The [Docker adapter](../shell/docker_adapter/) handles Docker and registry calls.
+- [The Rust service](../src/service/mod.rs) runs as a second process from the same executable and communicates over private pipes. It handles Instances, releases, storage volumes, the [Docker Engine](../src/service/engine.rs), [registries](../src/service/registry.rs) and A0 CLI operations. Node.js is only used to develop, package and test the app.
 - The main dashboard and detached header use `window.dockerManagerAPI` through a [limited bridge](../shell/preload.js). The detached header can act only on its own Instance for tab-specific actions. Agent Zero pages get no Launcher API or Node access.
 
 If a component frame renders without its content, check the policy in [app/index.html](../app/index.html). Alpine uses `unsafe-eval` for expressions and the component loader uses `blob:` for modules. For setup and validation see [Running the UI](running-ui.md). For the pinned tooling see the [Rune CLI guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/README.md) and [CLI source](https://github.com/anomalyco/rune/tree/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-cli/src).

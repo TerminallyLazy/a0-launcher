@@ -37,7 +37,7 @@ jobs:
         run: cargo build --locked --bin a0-launcher
       - name: Test the native launcher
         run: cargo test --locked
-      - name: Test the worker, renderer and packaging
+      - name: Test the renderer, packaging and reference behavior
         run: npm test
       - name: Exercise disposable Windows setup, upgrade, recovery and uninstall
         if: runner.os == 'Windows'

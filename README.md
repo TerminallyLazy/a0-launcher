@@ -44,7 +44,7 @@ Tabs use the Instance favicon by default. In **Colour/Icon**, choose **Favicon**
 
 ## Switching from the Electron version
 
-The native [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup, dialogs and system integration. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the existing web dashboard and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. A private Node.js 24 worker runs Docker Manager and A0 CLI operations. Packaged builds include that worker and its runtime. There is no Electron dependency.
+The native [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup, dialogs, navigation, health counts, and the Instances toolbar. Its Mac sidebar uses native glass when system settings allow it. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard cards, forms, project editor, and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. The [Rust service](src/service/) runs Docker, A0 CLI, updates and Host access in a second process using the same executable. Installed apps require neither Node.js nor Electron. Node.js 24 is used for repository tooling and tests.
 
 - **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.
 - **Remote HTTPS** uses the system webview's certificate checks. The optional unknown-issuer exception applies only to the selected Instance's health check. A healthy status alone cannot establish that sign-in will work.
@@ -69,18 +69,20 @@ Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the 
 | Command | Purpose |
 | --- | --- |
 | `npm run dev` | Run the Rune development loop with normal startup behavior. |
-| `npm test` | Run JavaScript tests for the dashboard, worker and packaging. |
+| `npm test` | Test the dashboard, packaging, and historical JavaScript behavior. |
 | `npm run test:native` | Run locked Cargo tests. |
-| `npm run desktop:dir` | Build an unpacked app with the private worker. |
+| `npm run desktop:dir` | Build an unpacked app with the Rust service. |
 | `npm run desktop:dist` | Build an installer or disk image for the host OS and CPU. |
 
-Use native x64 or arm64 tools and the official Node.js 24 distribution with its npm and license files. Output goes to `dist/desktop/<platform>/<arch>/`. See [build instructions](docs/running-ui.md#build-a-local-package) for AppImage, NSIS and macOS signing requirements. [Release checks](docs/release-todos.md) cover the six targets and published filenames.
+Use native x64 or arm64 tools and Node.js 24 with npm. Output goes to `dist/desktop/<platform>/<arch>/`. See [build instructions](docs/running-ui.md#build-a-local-package) for AppImage, NSIS and macOS signing requirements. [Release checks](docs/release-todos.md) cover the six targets and published filenames.
 
 ## Source guide
 
 - [src/](src/) contains the native Rune host and Wry webviews.
 - [app/](app/) contains the dashboard and shared [A0 UI components](app/a0ui/).
-- [shell/](shell/) contains the worker, [Docker Manager](shell/docker_manager/) and [Docker adapter](shell/docker_adapter/).
+- [src/service/](src/service/) contains Docker Manager, the [Engine client](src/service/engine.rs), profiles, Host access, A0 Tag, and update handling.
+- [shell/](shell/) contains the restricted page bridge, Instance observer, icons, and A0 Tag window assets.
+- [tests/](tests/) checks the private process and keeps earlier JavaScript behavior available for migration comparisons.
 - [scripts/](scripts/), [packaging/](packaging/) and [workflows](.github/workflows/) cover local checks, build metadata and releases.
 
 Coding agents should read [AGENTS.md](AGENTS.md) and the guidance in each affected directory.

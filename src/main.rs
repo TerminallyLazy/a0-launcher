@@ -10,6 +10,7 @@ mod linux_microphone;
 mod open_path;
 mod paths;
 mod permissions;
+mod service;
 mod updater;
 mod view;
 mod worker;
@@ -1083,6 +1084,18 @@ const WINDOW_CHROME: rune::Chrome = rune::Chrome {
 };
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--launcher-service")
+    {
+        // Require the host's private start frame before using any devices,
+        // probing Docker or scheduling CLI maintenance.
+        if service::run_service().is_err() {
+            eprintln!("Could not initialize the Launcher service.");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Rune probes the replacement AppImage without a display. Reading the
     // version must never start the worker, load a profile or maintain the CLI.
     #[cfg(unix)]

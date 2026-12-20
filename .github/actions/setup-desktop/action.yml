@@ -47,7 +47,7 @@ runs:
         rune --version | grep -F "${revision:0:12}"
         rune pins check
 
-    - name: Install worker dependencies and write fork metadata
+    - name: Install test dependencies and write fork metadata
       shell: bash
       env:
         A0_LAUNCHER_GITHUB_REPO: ${{ github.repository }}

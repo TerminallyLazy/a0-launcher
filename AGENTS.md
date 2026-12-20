@@ -16,7 +16,7 @@ Root-owned files and folders:
 
 - `AGENTS.md`: repo-wide DOX rail and Child DOX Index.
 - `README.md`: public product overview and user/developer quick start, with its installation screenshot in `docs/res/launcher-installation.png`.
-- `package.json` and `package-lock.json` own the public release version, worker dependencies, npm scripts and default fork metadata.
+- `package.json` and `package-lock.json` own the public release version, test dependencies, npm scripts and default fork metadata.
 - `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `rune.toml` and `.rune-pin.json` own the native launcher, Windows executable resources and pinned build inputs.
 - `.gitignore`, `LICENSE`: repository metadata.
 - Child-owned areas listed in the Child DOX Index below.
@@ -37,11 +37,11 @@ Architecture contracts:
 - First-run onboarding starts with local/remote choices and persists local intent and completion in Docker Manager state. Completed users never receive automatic onboarding again; unavailable runtimes use explicit Runtime Setup recovery. First-image download/extraction may use background progress.
 
 - `app/` is the static renderer/content layer.
-- The native Rune dashboard owns the main window’s navigation, health counts, refresh, update controls and resource links. Keep the browser-based dashboard usable until Rune acknowledges the main document’s presentation snapshot. Reuse the same named actions, avoid duplicate chrome, and give an open Instance the full window width.
-- `src/` owns the Rune process and platform webviews. `shell/` owns the private Node service, trusted bridge and Docker orchestration.
-- `shell/docker_manager/` is the product-level Agent Zero image, instance, storage-volume, release, retention, and remote-instance orchestration layer.
-- `shell/docker_adapter/` is the generic Docker and Docker Hub abstraction.
-- Renderer code requests intent; shell code owns privilege; Docker adapter code owns Docker mechanics.
+- The native Rune dashboard owns the main window’s navigation, health counts, refresh, update controls, resource links and the Instances toolbar. On macOS, respect reduced transparency and increased contrast when rendering native glass. Keep the browser-based dashboard usable until Rune acknowledges the main document’s presentation snapshot. Reuse the same named actions, avoid duplicate chrome, and give an open Instance the full window width.
+- `src/` owns Rune, native services and platform webviews. The same executable runs the private Rust service in `src/service/` over bounded standard streams. Keep service mode independent of the GPU and desktop event loop.
+- `src/service/` owns Docker Manager, Docker Engine and Registry clients, profile persistence, runtime setup, Host access, A0 Tag and update policy. `shell/` holds the restricted page bridge, observer, icons and static overlay.
+- Renderer code requests an intent. Validate the owning window in the host and the exact target again in the service. Restrict Engine access to service code.
+- Ship no Node executable, npm modules, JavaScript backend or test fixtures. Node.js is a development and packaging tool. The old service under `tests/reference/` supplies compatibility examples and test data only.
 - Create/Add Instance keeps sign-in visible. New local preferences enable Host access by default, with file read, file write, commands, and Computer Use selected. New remote Instances always start Host access off and require an explicit switch-on and local folder choice (or saved folder default). Saved defaults and per-Instance choices remain authoritative; existing unconfigured Instances do not acquire access. Browser remains opt-in. Remote Computer Use also remains opt-in; OS permission setup is still required where applicable. The visible master switch and host folder are reviewed as part of Create/Add, and access starts only with an open Instance surface.
 - Launcher Host access is an outbound, tab-leased `a0 gateway` child supervised by the Launcher worker. It is not an inbound app server or background daemon: closing the owning tab or detached window, destroyed web contents, and app cleanup end the lease. Detaching transfers the same lease, while Launcher-home selection and in-tab reload keep it alive. Disconnect suppresses that lease until the user reconnects from the Launcher Host access modal or closes it. Agent Zero pages expose no Host access menu or Launcher bridge.
 - A0 Tag is a default-off Launcher feature leased to one exact open Instance surface and its existing outbound gateway. Settings owns its Instance and default-profile selection; the fixed global shortcut captures an explicit `@a0` or `@a0.<profile>` request when the focused app exposes a safe editable range, and otherwise opens a shell-owned command palette for an explicit computer-wide request. The app restored after the palette closes is the natural starting context when the request refers to the current app; there is no separate palette scope selector or permission mode. Each invocation creates a new tagged A0 CLI chat. The Main model chooses exact field replacement or ordinary Computer Use action, inheriting the gateway's existing scopes and safeguards. The command palette microphone delegates to the exact leased Instance tab's built-in Whisper STT store: Agent Zero retains microphone, model, toast, and draft/send ownership, while Launcher receives only the bounded final transcript and exposes the Instance's first-use model-loading notice in its footer. Its native file/folder chooser keeps selected host paths in the shell, uploads them through the already-authenticated gateway, and passes only validated Agent Zero upload references to the tagged chat. On Linux the leased page must be visible when requesting voice input. WebKitGTK microphone consent is explicit and scoped to the whole private tab until it closes. Do not add a daemon, passive text watcher, inbound protocol, duplicate speech or upload backend, or duplicate permission matrix.
@@ -123,7 +123,7 @@ https://www.agent-zero.ai/p/community/api-dashboard/
 
 Security and boundaries:
 
-- Docker access belongs behind IPC and `shell/docker_manager`.
+- Docker access belongs behind IPC in `src/service/`.
 - Renderer code should call `window.dockerManagerAPI` through the preload surface.
 - Keep the trusted Launcher pages, Instance pages and A0 Tag isolated. Only the Launcher UI receives named APIs. Restrict navigation and sender identity in the native host, then authorize the exact window and target in the private worker.
 - Host gateway credentials remain shell-owned and may reach the CLI only as ephemeral environment variables. Gateway processes use the existing authenticated Agent Zero connector protocol and are capability-gated; do not add generic renderer execution IPC, inbound listeners, or a second host-tool protocol.
@@ -154,40 +154,21 @@ Git discipline:
 
 ## Verification
 
-Use `npm test` for the renderer, worker and packaging suites. Test the Rust host with `cargo test --locked` and the actual desktop with `npm run test:smoke`.
-
-For quick validation, prefer:
+Run the native host, service and process tests separately from the renderer, packaging and reference checks. Use the isolated smoke test to open two synthetic Instances without using stored credentials, a real Docker host or automatic CLI maintenance.
 
 ```bash
-node --check shell/main.js
-node --check shell/preload.js
-node --check shell/docker_manager/index.js
-node --check app/docker_manager.js
-node --test shell/a0_cli_install.test.js shell/host_gateway.test.js
-node --test shell/remote_certificate_trust.test.js shell/preload_remote_instance.test.js
-node --test shell/docker_manager/instance_health_certificate_trust.test.js
-node --test shell/docker_manager/state_store_remote_instance_edit.test.js
-node --test app/components/docker-manager/remote-instance-certificate-trust.test.mjs
-node --test app/components/docker-manager/remote-instance-configure.test.mjs
-node --test shell/launcher_updater.test.js
-npm test
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+node --check shell/preload.js
+node --check app/docker_manager.js
+npm test
 npm run check -- -- --locked
 npm run test:smoke
 git diff --check
 ```
 
-For shell instance-tab logic, run:
-
-```bash
-node --test shell/instance_tabs.test.js
-```
-
-For visible UI changes, run local content and inspect the affected workflow:
-
-```bash
-A0_LAUNCHER_LOCAL_REPO=. npm start
-```
+For changes to visible behavior, inspect the affected workflow. Keep real profile, permission, installer and Docker tests separate from fixture results. `npm start` uses the normal desktop and may maintain the system A0 CLI.
 
 ## Child DOX Index
 
@@ -201,6 +182,8 @@ This index must stay exhaustive.
 - `/packaging/AGENTS.md` covers Rune bundles, NSIS, release staging and compatibility metadata.
 - `/scripts/AGENTS.md`: developer and build helper scripts.
 - `/src/AGENTS.md` covers native windows, view lifecycle, system services, isolation and IPC.
-- `/shell/AGENTS.md` covers the privileged worker, content distribution, named APIs and Docker orchestration.
-  - `/shell/docker_adapter/AGENTS.md`: generic Docker and Docker Hub adapter.
-  - `/shell/docker_manager/AGENTS.md`: Agent Zero Docker Manager product layer.
+  - `/src/service/AGENTS.md` covers private Rust service contracts, Docker orchestration and platform integrations.
+- `/shell/AGENTS.md` covers trusted page APIs, untrusted Instance observation and overlay assets.
+- `/tests/AGENTS.md` covers executable integration tests and the legacy JavaScript reference.
+  - `/tests/reference/docker_adapter/AGENTS.md` records earlier Docker transport behavior.
+  - `/tests/reference/docker_manager/AGENTS.md` records earlier Docker Manager behavior.

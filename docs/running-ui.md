@@ -4,7 +4,7 @@ Run commands from the repository root. The smoke test opens real windows with sy
 
 ## Platform prerequisites
 
-For source builds use [rustup](https://rustup.rs/) and [Node.js 24 with npm](https://nodejs.org/en/download). Rustup reads [rust-toolchain.toml](../rust-toolchain.toml) in the checkout. Packaged apps include the Node runtime. Local Instances need a [Docker-compatible runtime](runtime-troubleshooting.md). Remote Instances and the smoke test work without one.
+For source builds use [rustup](https://rustup.rs/) and [Node.js 24 with npm](https://nodejs.org/en/download). Rustup reads [rust-toolchain.toml](../rust-toolchain.toml) in the checkout. Packaged apps run the UI and private service from a single Rust executable. They ship no Node.js runtime or npm modules. Local Instances need a [Docker-compatible runtime](runtime-troubleshooting.md). Remote Instances and the smoke test work without one.
 
 - **macOS** supplies WKWebView. Install the Xcode Command Line Tools with `xcode-select --install` if needed.
 - **Windows** requires the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Build with Visual Studio C++ Build Tools, the Windows SDK and the native MSVC Rust toolchain.
@@ -72,18 +72,18 @@ profile="$(mktemp -d)" && A0_LAUNCHER_DATA_DIR="$profile" npm start
 
 This changes only the Launcher profile. It still uses the computer's Docker endpoints, A0 CLI and credential store. The directory remains after exit. Use the smoke test above for an isolated check.
 
-Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the worker or web assets. For tests without a window, use `npm test` and `npm run test:native`.
+Use [the pinned Rune CLI](../README.md#develop-and-package) for `npm run dev` and `npm run check`. The development loop can rebuild and restart the app. Restart it after edits to the service or web assets. For tests without a window, use `npm test` and `npm run test:native`.
 
 ## Build a local package
 
-Use an official Node.js 24 distribution with npm and its top-level `LICENSE` file. The Node binary, Rust host and requested target must match the machine's OS and CPU. Check `node -p "process.arch"`, `rustc -vV` and `rune --version`. Complete [Rune CLI setup](../README.md#develop-and-package) before building.
+Use Node.js 24 with npm to run the packaging scripts. Build on the target OS and CPU with a native Rust toolchain. Check `node -p "process.arch"`, `rustc -vV` and `rune --version`. Complete [Rune CLI setup](../README.md#develop-and-package) before building.
 
 ```bash
 npm run desktop:dir
 npm run desktop:dist
 ```
 
-Choose the first command for a runnable directory or the second for distribution files. Both write to `dist/desktop/<platform>/<arch>/`. The packaging scripts stage the worker, production modules, dashboard and licenses. Running `rune bundle` alone skips that preparation.
+Choose the first command for a runnable directory or the second for distribution files. Both write to `dist/desktop/<platform>/<arch>/`. The packaging scripts stage only dashboard files, the A0 Tag overlay, icons, repository and version metadata, and the license. They reject a bundled Node runtime or npm dependency tree. Running `rune bundle` alone skips that preparation.
 
 | Distribution | Additional tools |
 | --- | --- |
@@ -114,4 +114,4 @@ images=("$PWD/dist/desktop/linux/$(node -p 'process.arch')"/*.AppImage)
 )
 ```
 
-Look for missing dependencies in `ldd` output. A successful extracted test covers the bundled app and worker. Verify FUSE mounting and in-place updates separately.
+Look for missing dependencies in `ldd` output. A successful extracted test covers the bundled app and its Rust service. Verify FUSE mounting and in-place updates separately.

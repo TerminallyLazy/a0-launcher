@@ -2,7 +2,9 @@
 
 This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
-## Migration verification on 2026-12-20
+## Earlier Rune verification on 2026-12-20
+
+The following runs used the earlier Node service. The Rust service needs its own build and test results.
 
 [The first complete fork run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50617369310) at `4f7e26d` passed ten jobs. It ran three native development builds and six packaged tests on x64 and ARM64 across macOS, Windows and Linux. Each GUI test used a synthetic login and verified isolated same-origin tabs through detach and reattachment. The Windows x64 job exercised NSIS recovery and reinstall with disposable profiles. That run used the extracted AppImage and Windows directory build. It did not install a signed update or access a real user profile.
 
@@ -13,9 +15,9 @@ The subsequent splash fix was checked on Apple Silicon with [Agent Zero’s actu
 ## Source and artifacts
 
 - Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
-- Inspect the packaged tests separately. The Mac jobs open the app extracted from the update ZIP and verify the DMG. Both Windows package jobs reinstall the bundled worker with an isolated test identity. The Linux package jobs check extract-and-run, the version banner, rollback after a simulated relaunch failure and a successful swap in a temporary folder. The Linux x64 job also checks Docker on a hosted runner. Inspect each result before claiming coverage.
+- Inspect the packaged tests separately. The Mac jobs open the app extracted from the update ZIP and verify the DMG. Both Windows package jobs reinstall the Launcher with an isolated test identity. The Linux package jobs check extract-and-run, the version banner, rollback after a simulated relaunch failure and a successful swap in a temporary folder. The Linux x64 job also checks Docker on a hosted runner. Inspect each result before claiming coverage.
 - Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
-- Verify the six native build receipts, architecture, worker runtime, licenses, checksums and sizes. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
+- Verify the six native build receipts, architecture, licenses, checksums and sizes. Check that the bundle contains a single Launcher executable and no Node runtime, Node modules or reference service. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
 - Confirm the eight platform files below, four compatibility indexes and one `content.json` from the same tag. The public release should have 13 required assets. Squirrel, NuGet, Windows x86, DEB and RPM remain outside this release path.
 
 | Platform | Public files for each of `x64` and `arm64` |
@@ -39,7 +41,7 @@ Use disposable OS accounts and test releases in a controlled repository. A separ
 - Verify **Continue**, **Download**, cancellation and the native confirmation dialog. Check that missing or incorrect digests block installation. Confirm an accepted update stops active gateways, attempts CLI maintenance and still proceeds on a CLI update failure.
 - On macOS, record ad hoc signing, Developer ID validation and notarization separately. Verify a replaceable signed app accepts a matching-team update ZIP and rejects a mismatched signature. Test manual DMG installation for an ad hoc build.
 - On Linux, test GTK and WebKitGTK under X11 and XWayland. Run the mounted AppImage as well as extracted `AppRun`. Verify replacement and restart for a writable, eligible AppImage and manual handoff for an extracted build.
-- On Windows, test the interactive NSIS installer on each native CPU with WebView2. Confirm version fields, direct launch, shortcuts, shutdown of the installed app and worker, and installer handoff from an update.
+- On Windows, test the interactive NSIS installer on each native CPU with WebView2. Confirm version fields, direct launch, shortcuts, shutdown of the installed app and service, and installer handoff from an update.
 - Reinstall, upgrade through an actual legacy uninstaller and uninstall under a disposable Windows profile. Verify upgrades preserve both profile names. Ordinary uninstall removes `%APPDATA%\a0-launcher` and the product-named folder only when the latter contains `docker_manager/state.json`. Test interrupted installation and conflicting profiles. Keep both copies if restoration from `a0-launcher-installer-backup` or `Agent Zero Launcher-installer-backup` fails.
 
 ## Instances, credentials and CLI

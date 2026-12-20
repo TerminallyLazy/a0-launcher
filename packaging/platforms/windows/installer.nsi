@@ -86,9 +86,10 @@ Section
   WriteUninstaller "$INSTDIR\${UNINSTALL_FILENAME}"
   ${If} ${Errors}
   ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\node.exe"
-  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\shell\main.js"
-    Abort "Could not install the Launcher and its worker."
+  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\app\index.html"
+  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\package.json"
+  ${OrIfNot} ${FileExists} "$INSTDIR\launcher\shell\build-info.json"
+    Abort "Could not install the Launcher and its dashboard resources."
   ${EndIf}
   Call A0LauncherRestoreUserData
 

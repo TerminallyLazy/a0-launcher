@@ -1,4 +1,4 @@
-//! A private, supervised adapter for the existing Docker Manager and A0 CLI.
+//! The Launcher runs a second copy of its Rust executable for background work.
 //! No network listener, shell command interpreter or renderer-provided process
 //! options. The worker can request native services, web content cannot.
 use crate::{State, credentials, paths};
@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_FRAME: u64 = 64 * 1024 * 1024;
+use crate::service::MAX_FRAME;
 
 // Prepare the desktop environment before adding command-specific variables.
 // Rune's AppImage scrub replaces the entire environment on the command.
@@ -39,8 +39,8 @@ pub(crate) fn prepare_linux_environment(cmd: &mut Command) {
     crate::desktop::restore_session_backends(cmd);
 }
 
-// Node exposes arguments and environment variables as strings. Replacement
-// characters could silently select another profile, script or executable.
+// The JSON boundary requires reversible Unicode paths. Never silently select
+// a different profile or executable by replacing unrepresentable characters.
 fn worker_path(path: &Path) -> bool {
     path.is_absolute() && path.to_str().is_some_and(|s| !s.contains('\0'))
 }
@@ -57,7 +57,6 @@ fn set_downloads(cmd: &mut Command, downloads: Option<PathBuf>) {
 pub struct Resources {
     pub root: PathBuf,
     executable: PathBuf,
-    node: PathBuf,
     pub packaged: bool,
     pub data: PathBuf,
     pub smoke: bool,
@@ -75,21 +74,22 @@ impl Resources {
         #[cfg(target_os = "linux")]
         let bundled = dir.join("../share/a0-launcher/launcher");
 
-        let packaged = bundled.join("shell/main.js").is_file();
-        let (root, node) = if packaged {
+        let packaged = bundled.join("package.json").is_file();
+        let root = if packaged {
             let root = bundled.canonicalize()?;
-            let node = root.join(if cfg!(windows) { "node.exe" } else { "node" });
-            if !node.is_file() {
-                bail!("The bundled Node runtime is missing. Reinstall Launcher.");
+            if !root.join("app/index.html").is_file()
+                || !root.join("shell/build-info.json").is_file()
+            {
+                bail!("The Launcher resources are incomplete. Reinstall Launcher.");
             }
-            (root, node)
+            root
         } else {
-            // Never run JavaScript from the launch directory of an installed build.
+            // Never serve JavaScript from the launch directory of an installed build.
             let src = Path::new(env!("CARGO_MANIFEST_DIR"));
             if !cfg!(debug_assertions) && !dir.starts_with(src.join("target")) {
                 bail!("Launcher resources are missing. Reinstall Launcher.");
             }
-            (src.to_path_buf(), PathBuf::from("node"))
+            src.to_path_buf()
         };
         let scratch = tempfile::Builder::new().prefix("a0-launcher-").tempdir()?;
         let data = if smoke {
@@ -111,7 +111,6 @@ impl Resources {
         Ok(Self {
             root,
             executable: exe,
-            node,
             packaged,
             data,
             smoke,
@@ -120,10 +119,13 @@ impl Resources {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.node);
+        let mut cmd = Command::new(&self.executable);
+        // The private service needs the same AppImage loader as the UI. Strip
+        // that environment only when the service launches external programs.
         #[cfg(target_os = "linux")]
-        prepare_linux_environment(&mut cmd);
-        cmd.arg(self.root.join("shell/main.js"))
+        crate::desktop::restore_session_backends(&mut cmd);
+        cmd.arg("--launcher-service")
+            .env("A0_LAUNCHER_RESOURCES", &self.root)
             .args(
                 env::args_os()
                     .skip(1)
@@ -137,8 +139,6 @@ impl Resources {
                 if self.packaged { "1" } else { "0" },
             )
             .env("A0_LAUNCHER_SMOKE", if self.smoke { "1" } else { "0" })
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -194,6 +194,7 @@ impl Worker {
         let mut output = BufReader::new(child.stdout.take().context("Missing service output")?);
         let (write_tx, write_rx) = mpsc::channel::<Value>();
         let pipe = Pipe(write_tx);
+        pipe.send(json!({"type":"start"}));
         thread::spawn(move || {
             for msg in write_rx {
                 if serde_json::to_writer(&mut input, &msg).is_err()
@@ -315,9 +316,11 @@ mod tests {
         let command = resources.command();
         assert_eq!(
             command.get_args().next(),
-            Some(resources.root.join("shell/main.js").as_os_str())
+            Some(std::ffi::OsStr::new("--launcher-service"))
         );
+        assert_eq!(command.get_program(), resources.executable);
         for (key, path) in [
+            ("A0_LAUNCHER_RESOURCES", resources.root.as_path()),
             ("A0_LAUNCHER_DATA_DIR", resources.data.as_path()),
             ("A0_LAUNCHER_SCRATCH_DIR", resources.scratch.path()),
             ("A0_LAUNCHER_EXECUTABLE", resources.executable.as_path()),
@@ -333,7 +336,7 @@ mod tests {
 
     #[test]
     fn optional_downloads_require_an_exact_path() {
-        let mut command = Command::new("node");
+        let mut command = Command::new("launcher");
         let valid = env::temp_dir().join("Téléchargements");
         set_downloads(&mut command, Some(valid.clone()));
         let key = "A0_LAUNCHER_DOWNLOADS";

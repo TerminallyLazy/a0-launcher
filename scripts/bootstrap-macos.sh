@@ -32,8 +32,8 @@ export PATH="$tools_dir/$dist/bin:$tools_dir/bin:$PATH"
 check_node_distribution() {
   node -e '
     if (process.arch !== process.argv[1]) throw new Error("Expected Node.js for " + process.argv[1]);
-    require("./packaging/scripts/tooling").nodeDistribution();
-  ' "$arch"
+    if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("Node.js 24+ is required for build scripts.");
+  ' "$arch" && npm --version >/dev/null
 }
 
 if ! check_node_distribution >/dev/null 2>&1; then

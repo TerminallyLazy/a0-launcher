@@ -7,7 +7,7 @@
     "start": "cargo run --locked --bin a0-launcher --",
     "dev": "rune dev",
     "check": "rune check",
-    "test": "node --test \"app/**/*.test.mjs\" \"shell/**/*.test.js\" \"shell/**/*.test.mjs\" \"packaging/**/*.test.js\"",
+    "test": "node --test \"app/**/*.test.mjs\" \"shell/**/*.test.js\" \"packaging/**/*.test.js\" && npm run test:reference",
     "test:native": "cargo test --locked",
     "test:smoke": "node scripts/smoke.js",
     "package": "npm run desktop:dir",
@@ -24,11 +24,12 @@
     "predesktop:dist:linux": "node scripts/write-build-info.js",
     "desktop:dist:linux": "node packaging/scripts/linux-package.js",
     "predesktop:dir": "node scripts/write-build-info.js",
-    "desktop:dir": "node packaging/scripts/host-package.js --dir"
+    "desktop:dir": "node packaging/scripts/host-package.js --dir",
+    "test:reference": "node --test \"tests/reference/**/*.test.js\" \"tests/reference/**/*.test.mjs\""
   },
   "author": "Agent Zero Team",
   "license": "MIT",
-  "dependencies": {
+  "devDependencies": {
     "dockerode": "^4.0.9",
     "semver": "^7.7.3",
     "tar-stream": "^2.2.0",

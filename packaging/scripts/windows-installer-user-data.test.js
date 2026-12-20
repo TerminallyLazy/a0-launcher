@@ -11,7 +11,7 @@ const { test } = require('node:test');
 const { readBundle, targetName } = require('./bundle-receipt');
 const { parseReleaseVersion } = require('./release-version');
 const { PROJECT_ROOT, nsisCompiler } = require('./tooling');
-const { verifyWorker, workerDirectory } = require('./worker-resources');
+const { verifyResources, resourceDirectory } = require('./desktop-resources');
 const { name: packageName, version } = require('../../package.json');
 
 const execute = promisify(execFile);
@@ -128,10 +128,10 @@ async function stageBundle(source, name, plan) {
     }
   });
   assert.deepEqual(await fs.readdir(path.join(source, 'Assets')), ['icon.ico']);
-  assert.deepEqual((await fs.readdir(workerDirectory(plan.platform, source))).sort(), [
-    'LICENSE', 'NODE_LICENSE.txt', 'app', 'node.exe', 'node_modules', 'package.json', 'shell'
+  assert.deepEqual((await fs.readdir(resourceDirectory(plan.platform, source))).sort(), [
+    'LICENSE', 'app', 'package.json', 'shell'
   ]);
-  for (const file of [binary, 'Assets/icon.ico', 'launcher/node.exe', 'launcher/shell/main.js', 'launcher/app/index.html']) {
+  for (const file of [binary, 'Assets/icon.ico', 'launcher/shell/build-info.json', 'launcher/package.json', 'launcher/app/index.html']) {
     const stat = await fs.lstat(path.join(source, file));
     assert.ok(stat.isFile() && stat.size > 0, 'Invalid bundle file ' + file);
   }
@@ -160,7 +160,7 @@ async function uninstallFixture(root, target, uninstaller, options) {
 
 // Use a hosted, disposable Windows runner for real installer and registry operations.
 // Distinct test GUID, shortcuts, executable, profile and install folder on every run.
-test('native setup installs the worker, preserves settings on reinstall and removes them on uninstall', {
+test('native setup installs static resources, preserves settings on reinstall and removes them on uninstall', {
   skip: !hostedFixtures
 }, async (t) => {
   const id = randomUUID();
@@ -183,8 +183,10 @@ test('native setup installs the worker, preserves settings on reinstall and remo
     await fs.mkdir(path.join(source, 'Assets'));
     await fs.copyFile(path.join(PROJECT_ROOT, 'shell/assets/icon.ico'), path.join(source, 'Assets', 'icon.ico'));
     await fs.writeFile(path.join(source, name + '.exe'), 'fixture');
-    await fs.writeFile(path.join(source, 'launcher', 'node.exe'), 'interpreter');
-    await fs.writeFile(path.join(source, 'launcher', 'shell', 'main.js'), 'worker');
+    await fs.mkdir(path.join(source, 'launcher', 'app'));
+    await fs.writeFile(path.join(source, 'launcher', 'app', 'index.html'), 'fixture');
+    await fs.writeFile(path.join(source, 'launcher', 'package.json'), '{}');
+    await fs.writeFile(path.join(source, 'launcher', 'shell', 'build-info.json'), '{}');
   }
   await execute(nsisCompiler(), [
     '/V2', '/WX', '/DVERSION=' + semver, '/DARCH=' + process.arch, '/DFIXTURE_GUID=' + id,
@@ -192,7 +194,7 @@ test('native setup installs the worker, preserves settings on reinstall and remo
     '/DOUTPUT_FILE=' + setup, path.resolve(__dirname, '../platforms/windows/installer.nsi')
   ], options);
   const payload = new Map();
-  for (const file of [name + '.exe', 'launcher/shell/main.js', 'launcher/node.exe']) {
+  for (const file of [name + '.exe', 'launcher/app/index.html', 'launcher/package.json', 'launcher/shell/build-info.json']) {
     payload.set(file, await fileDigest(path.join(source, file)));
   }
   async function verifyInstalledFiles() {
@@ -220,9 +222,9 @@ test('native setup installs the worker, preserves settings on reinstall and remo
       assert.equal(await fs.readFile(path.join(profile, 'docker_manager', 'state.json'), 'utf8'), JSON.stringify({ kind }));
     }
     if (useBundle) {
-      verifyWorker(workerDirectory(plan.platform, target), plan);
+      verifyResources(resourceDirectory(plan.platform, target), plan);
       await execute(process.execPath, [path.join(PROJECT_ROOT, 'scripts/smoke.js'), executable], options);
-      console.log('[smoke] Reinstalled Windows ' + process.arch + ' launcher and worker passed.');
+      console.log('[smoke] Reinstalled Windows ' + process.arch + ' launcher and Rust service passed.');
     }
   } finally {
     await uninstallFixture(root, target, uninstaller, installerOptions);

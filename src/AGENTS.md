@@ -4,8 +4,8 @@
 
 - `main.rs` owns Rune app state, lifecycle, shared windows, native slots, focus and cleanup. `view.rs` lays out the native startup screen, update actions and webview slots.
 - `content.rs` serves static Launcher and A0 Tag assets and binds the restricted Launcher API to the intended document. `instance.rs` handles the separate Instance browsing surface.
-- `dashboard.rs` draws native navigation, aggregate health, refresh, update and resource controls. Accept only a token-checked main-document snapshot up to 1 KiB. Dispatch fixed UI actions into that document, recheck modal and update state there and keep disabled controls inert. The native rail yields its width while an Instance is active.
-- `worker.rs` locates packaged assets, launches the private Node service and owns bounded JSON-lines input, output and shutdown.
+- `dashboard.rs` draws native navigation, aggregate health, refresh, update, resources and the Instances toolbar. Enable the Mac glass material only for the rail. Respect Reduce Transparency and Increase Contrast with an opaque fallback. Keep forms and Instance views opaque. Accept only a token-checked main-document snapshot up to 1 KiB. Dispatch fixed UI actions into that document, recheck modal and update state there and keep disabled controls inert. The native rail yields its width while an Instance is active. The toolbar appears only after the main document confirms its dialog handlers are bound. It releases its height on every other section or live Instance.
+- `worker.rs` locates packaged assets, launches the same executable in private Rust service mode and owns bounded JSON-lines input, output and shutdown.
 - `desktop.rs` owns native pickers, update confirmation, global shortcuts and Linux GTK initialization. `linux_microphone.rs` gates WebKitGTK audio requests. `open_path.rs` checks the operating system accepted a folder or installer handoff.
 - `paths.rs`, `credentials.rs` and `permissions.rs` own profile resolution, OS credential operations and macOS consent. `updater.rs` checks staged files and delegates installation to Rune or the platform installer.
 
@@ -48,4 +48,4 @@ Exercise packaging on a native runner when changing resource layout or OS integr
 
 ## Child DOX Index
 
-There are no child `AGENTS.md` files in this scope.
+- [service/AGENTS.md](service/AGENTS.md) owns the Rust service and Docker integration.

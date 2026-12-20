@@ -15,9 +15,9 @@ test("plans preserve the public version while packaging only native artifacts", 
   const plan = resolvePlan("macos", ["--arch=arm64", "--app-version", "v1.11"], {});
   assert.equal(plan.version, "1.11.0");
   assert.equal(plan.releaseVersion, "1.11");
-  const args = bundleArgs(plan, "/path/to/app", "/path/to/worker");
+  const args = bundleArgs(plan, "/path/to/app", "/path/to/resources");
   assert.equal(args[args.indexOf("--format") + 1], "app,app-zip,dmg");
-  assert.equal(args[args.indexOf("--resource") + 1], "/path/to/worker:launcher");
+  assert.equal(args[args.indexOf("--resource") + 1], "/path/to/resources:launcher");
   assert.equal(args[args.indexOf("--sign-identity") + 1], "-");
   assert.throws(() => resolvePlan("macos", [], { NOTARIZE: "1" }), /APPLE_SIGN_IDENTITY/);
   assert.throws(() => resolvePlan("windows", ["--arch=x64,arm64"]), /native architecture/);
@@ -99,4 +99,27 @@ test("six Rune receipts stage 8 installers and updates, preserving the four lega
   fs.writeFileSync(setup, original);
   fs.appendFileSync(path.join(input, "macos-x64", "a0-launcher-macos-x86_64.dmg"), "tampered");
   assert.throws(() => verifyReleaseInputs(input, "9.8"), /checksum or size mismatch/);
+});
+
+test("a desktop bundle contains static assets and no interpreter or backend scripts", (t) => {
+  const { verifyResources } = require("./desktop-resources");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-resources-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const plan = { releaseVersion: "1.11" };
+  const write = (file, data) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), data);
+  };
+  write("package.json", JSON.stringify({ name: "a0-launcher", version: plan.releaseVersion }));
+  write("shell/build-info.json", JSON.stringify({ githubRepo: "test/fixture" }));
+  for (const file of ["app/index.html", "shell/assets/icon.png", "LICENSE",
+    "shell/a0_tag_overlay.html", "shell/a0_tag_overlay.js", "shell/a0_tag_overlay.css"]) write(file, "fixture");
+  verifyResources(dir, plan);
+  for (const unexpected of ["node", "node.exe", "shell/main.js", "app/code.node", "app/node_modules"]) {
+    write(unexpected, "unexpected");
+    assert.throws(() => verifyResources(dir, plan), /Unexpected Launcher resource/);
+    fs.unlinkSync(path.join(dir, unexpected));
+  }
+  fs.unlinkSync(path.join(dir, "app/index.html"));
+  assert.throws(() => verifyResources(dir, plan), /Missing Launcher resources/);
 });

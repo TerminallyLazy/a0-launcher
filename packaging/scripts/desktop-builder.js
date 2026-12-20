@@ -6,7 +6,7 @@ const path = require("node:path");
 const { PROJECT_ROOT, capture, nsisCompiler, run } = require("./tooling");
 const { parseReleaseVersion, resolveDesktopBuildVersion } = require("./release-version");
 const { RELEASE_FORMATS, installerName, readBundle, writeMetadata } = require("./bundle-receipt");
-const { stageWorker, verifyWorker, workerDirectory } = require("./worker-resources");
+const { stageResources, verifyResources, resourceDirectory } = require("./desktop-resources");
 const { name, build, version: packageVersion } = require("../../package.json");
 const rune = require("../../.rune-pin.json");
 
@@ -89,11 +89,11 @@ function compile(plan) {
   throw new Error("Cargo did not report the launcher executable.");
 }
 
-function bundleArgs(plan, binary, worker) {
+function bundleArgs(plan, binary, resources) {
   const args = [
     "bundle", "--bin-path", binary, "--bin", name, "--name", build.productName, "--id", build.appId,
     "--version", plan.version, "--out-dir", plan.output, "--format", plan.formats.join(","),
-    "--icon", "shell/assets/icon." + plan.host.icon, "--resource", worker + ":launcher"
+    "--icon", "shell/assets/icon." + plan.host.icon, "--resource", resources + ":launcher"
   ];
   if (plan.platform === "macos") {
     args.push(
@@ -126,28 +126,28 @@ async function runDesktopPackaging(platform, argv = process.argv.slice(2)) {
   const targets = [...plan.formats];
   if (!plan.dir && platform === "windows") targets.push("NSIS");
   console.log(build.productName + " " + plan.version + " (" + platform + " " + plan.arch + ")");
-  console.log("Rune " + rune.rev + " / Node 24 / " + targets.join(", "));
+  console.log("Rune " + rune.rev + " / Rust service / " + targets.join(", "));
   console.log("Output: " + path.relative(PROJECT_ROOT, plan.output));
   if (plan.dryRun) return;
 
   checkToolchain(plan);
   const binary = compile(plan);
   fs.mkdirSync(plan.output, { recursive: true });
-  const worker = fs.mkdtempSync(path.join(path.dirname(plan.output), "worker-"));
+  const resources = fs.mkdtempSync(path.join(path.dirname(plan.output), "resources-"));
   try {
-    stageWorker(worker, plan);
+    stageResources(resources, plan);
     fs.rmSync(path.join(plan.output, name + ".bundle.json"), { force: true });
-    run("rune", bundleArgs(plan, binary, worker));
+    run("rune", bundleArgs(plan, binary, resources));
     const artifacts = readBundle(plan.output, plan);
     const directory = artifacts[plan.formats[0]];
     if (platform === "macos") run("codesign", ["--verify", "--deep", "--strict", directory]);
-    verifyWorker(workerDirectory(platform, directory), plan);
+    verifyResources(resourceDirectory(platform, directory), plan);
     if (!plan.dir) {
       if (platform === "windows") buildWindowsInstaller(plan, directory);
       writeMetadata(plan.output, artifacts, plan);
     }
   } finally {
-    fs.rmSync(worker, { recursive: true, force: true });
+    fs.rmSync(resources, { recursive: true, force: true });
   }
 }
 
