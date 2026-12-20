@@ -31,10 +31,13 @@ npm start
 
 ## Working with Instances
 
+Choose **All**, **Local** or **Remote** to narrow the list. Search by name, address, version or status. Try `local running` to see every running container. If nothing matches, **Clear filters** restores the full list.
+
 - **Local Instances** use a Docker-compatible runtime such as Docker Desktop, Docker Engine, Colima or rootless Docker. Browse Versions even when the runtime is stopped. See [Runtime troubleshooting](docs/runtime-troubleshooting.md) for setup and repair.
 - **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** remove the selected storage.
 - **Host access** lets an Instance use selected files, commands, Browser or Computer Use through the A0 CLI. Review the folder and permissions before saving. Fresh local defaults enable file reads, writes, commands and Computer Use. Browser is opt-in. New remote Instances start with Host access off.
 - **Open UI** focuses an existing tab or opens a new one. Drag tabs to reorder them or drag outside the strip to detach. Closing the tab or detached window ends its Host access connection and leaves the Instance running. Returning to Launcher keeps the connection open.
+- **Colour/Icon** changes how an Instance looks on cards and tabs. Keep the default **Favicon**, choose a preset such as **Globe**, or select **Upload image** and **Save** to store a copy. Use **Custom** for a specific colour. The status dot and label still show whether the Instance is running or reachable.
 
 <details>
 <summary>See the installation walkthrough</summary>
@@ -52,8 +55,6 @@ npm start
 | Ctrl+1 through Ctrl+9, or Cmd+1 through Cmd+9 on macOS | Select an attached tab by position. Launcher is first. |
 | Ctrl+Tab or Ctrl+Shift+Tab | Cycle forward or backward through attached tabs. |
 | F5 | Reload the active Instance, including in a detached window. |
-
-Tabs use the Instance favicon by default. In **Colour/Icon**, choose **Favicon**, a preset such as **Globe**, or **Upload image**. **Save** keeps a copy of your image or SVG. **Custom** opens the colour picker.
 
 ## Switching from the Electron version
 

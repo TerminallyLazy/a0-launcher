@@ -34,7 +34,7 @@ This scope owns:
 
 - Prefer short sections with concrete commands and expected outcomes.
 - Avoid duplicating long code or architecture descriptions that belong in root or scoped AGENTS docs.
-- Refresh both screenshots from the packaged Launcher window. Use the smoke fixture for public examples, label simulated data and download progress, and exclude private information. Preserve the complete window, verify the opaque title bar and optimize both PNGs losslessly.
+- Refresh both screenshots from the packaged Launcher window. Use the smoke fixture for public examples, label simulated data and download progress, and exclude private information. Preserve the complete window, verify the opaque title bar and two-line Agent Zero Launcher wordmark, and optimize both PNGs losslessly.
 
 ## Verification
 

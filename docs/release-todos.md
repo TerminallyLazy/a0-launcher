@@ -6,6 +6,8 @@ This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No R
 
 The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) runs the native Rust tests, separate JavaScript reference tests and real window checks. Match the commit and branch to the build under review. The six packaged jobs are opt-in. Confirm that each ran before claiming package coverage.
 
+The [first full Rust package run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50641708576) passed all ten jobs at `ab1e172` on 2026-12-20. It covered x64 and ARM64 packages on macOS, Windows and Linux. The desktop checks used synthetic Instances. The Linux x64 runner separately tested the release-profile Rust service against a disposable Docker fixture. This run predates the wordmark and Instance filter changes.
+
 ## Earlier Rune verification on 2026-12-20
 
 These historical runs used the earlier Node service. They cover the initial Rune shell.
