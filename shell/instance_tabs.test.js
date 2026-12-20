@@ -91,11 +91,41 @@ test('instance section URL only appends known Agent Zero anchors', () => {
   );
 });
 
-test('instance section script opens only the known self-update modal', () => {
-  assert.equal(
-    instanceUiSectionScript('self-update').includes('settings/external/self-update-modal.html'),
-    true
-  );
+test('Self Update waits through the splash, focuses one modal and abandons a changed page', async () => {
+  const script = new vm.Script(instanceUiSectionScript('self-update'));
+  const location = { href: 'http://localhost/#section-self-update' };
+  const calls = [];
+  let next;
+  let now = 0;
+  const window = {
+    location,
+    setTimeout: callback => { next = callback; },
+    history: { replaceState: (_, __, url) => calls.push(url) }
+  };
+  const page = { window, document: { readyState: 'complete' }, Date: { now: () => now } };
+  const opening = script.runInNewContext(page);
+  now = 15000;
+  next();
+  assert.deepEqual(calls, []);
+  window.openModal = () => assert.fail('Use the existing modal when possible');
+  window.ensureModalOpen = path => calls.push(path);
+  next();
+  assert.equal(await opening, true);
+  assert.deepEqual(calls, ['settings/external/self-update-modal.html']);
+
+  delete window.ensureModalOpen;
+  delete window.openModal;
+  const canceled = script.runInNewContext(page);
+  location.href = 'http://localhost/#settings';
+  next();
+  assert.equal(await canceled, false);
+  assert.equal(calls.length, 1);
+
+  const fallback = script.runInNewContext(page);
+  now += 20000;
+  next();
+  assert.equal(await fallback, false);
+  assert.equal(calls.at(-1), '#section-self-update');
   assert.equal(instanceUiSectionScript('advanced'), '');
 });
 

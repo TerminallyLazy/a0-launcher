@@ -22,7 +22,7 @@ This scope owns:
 - Do not let docs drift into a second implementation contract. If a detail is needed for agents changing code, put it in the closest owning `AGENTS.md` and link or summarize publicly here only when useful.
 - Keep commands Linux-friendly by default.
 - Update docs when setup, release, local run, or troubleshooting workflows change.
-- Keep fork-only, no-upload package checks separate from tag-based release checks. Document synthetic logins and browser-session isolation as fixture checks. Include the macOS CPU renderer check when describing native window tests.
+- Keep fork-only, no-upload package checks separate from tag-based release checks. Document synthetic login, splash replacement and browser-session isolation as fixture checks. Include the macOS CPU renderer check when describing native window tests.
 - Keep README setup aligned with the Rune revision in `.rune-pin.json`, root npm scripts and CI. Verify the CLI version separately from project pins. Distinguish the native Rune host, Wry webviews and bundled Node worker.
 - Put the isolated `npm run test:smoke` before normal startup. Explain that an absolute profile override changes Launcher state only. Normal launches can maintain the system A0 CLI and use real Docker endpoints.
 - Document credential re-entry and the health-only certificate option against the current UI. Separate fork release checks from backend and CLI sources. Keep historical Windows evidence clearly dated and scoped to its original build.

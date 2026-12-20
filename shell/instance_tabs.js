@@ -89,18 +89,21 @@ function instanceUiSectionUrl(value, section) {
 
 function instanceUiSectionScript(section) {
   if (String(section || '').trim() !== 'self-update') return '';
+  // The splash can take 15 seconds to replace itself. Keep the retry local
+  // to this page, and stop if the user has moved on to another section.
   return `(() => new Promise((resolve) => {
-    let tries = 0;
+    const address = window.location.href;
+    const deadline = Date.now() + 20000;
     const openSelfUpdate = () => {
-      const openModal = window.openModal || window.ensureModalOpen;
-      if (typeof openModal === 'function') {
+      if (window.location.href !== address) return resolve(false);
+      const openModal = window.ensureModalOpen || window.openModal;
+      if (typeof openModal === 'function' && document.readyState !== 'loading') {
         openModal('settings/external/self-update-modal.html');
         resolve(true);
         return;
       }
-      if (tries < 20) {
-        tries += 1;
-        window.setTimeout(openSelfUpdate, 100);
+      if (Date.now() < deadline) {
+        window.setTimeout(openSelfUpdate, 200);
         return;
       }
       if (window.history && window.location) {

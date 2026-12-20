@@ -18,7 +18,7 @@
   async function run() {
     const api = window.dockerManagerAPI;
     const visible = tabId => until(() => window.__a0Smoke({ probe: tabId }),
-      'Instance lost its size, session or connection to the host');
+      tabId + ' lost its size, session or connection to the host');
     const id = new URLSearchParams(location.search).get('tabId');
     await report('document loaded');
     await until(() => innerWidth >= 600 && innerHeight >= 400, 'window did not fill Rune slot');
@@ -76,6 +76,11 @@
     await visible(tabId);
     const second = await api.openInstanceUi({ kind: 'remote', instanceId: 'second' });
     check(second?.opened && second.tabId !== tabId, 'second Instance did not open');
+    await until(async () => {
+      const tab = (await api.getInstanceTabs()).tabs.find(item => item.id === second.tabId);
+      return tab?.favicon?.startsWith('data:image/');
+    }, 'lost the Instance observer after splash replacement');
+    await report('observed the new favicon after splash replacement');
     await visible(second.tabId);
     await api.selectInstanceTab(tabId);
     await visible(tabId);

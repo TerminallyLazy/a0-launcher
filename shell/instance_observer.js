@@ -17,7 +17,7 @@ function observeInstance(origin, eventKey, isMac) {
     set(value) { if (typeof value === 'number' && value >= 0 && value <= 9) limit = value; }
   });
 
-  window.addEventListener('keydown', event => {
+  function keydown(event) {
     if (!limit || !event.isTrusted || event.defaultPrevented || event.altKey || event.isComposing) return;
     const { key, code, ctrlKey: control, metaKey: meta, shiftKey: shift } = event;
     const modifier = isMac ? meta && !control : control && !meta;
@@ -30,7 +30,7 @@ function observeInstance(origin, eventKey, isMac) {
     event.preventDefault();
     event.stopImmediatePropagation();
     notify('shortcut', { key, code, control, meta, shift });
-  }, true);
+  }
 
   let last = '';
   let current;
@@ -78,15 +78,44 @@ function observeInstance(origin, eventKey, isMac) {
     }
   }
 
-  window.addEventListener('load', event => {
-    if (!event.isTrusted) return;
-    notify('ready');
-    void favicon();
-    if (document.head) new MutationObserver(favicon).observe(document.head, {
+  const listen = window.addEventListener.bind(window);
+  const icons = new MutationObserver(favicon);
+  let readySent = false;
+  function ready() {
+    if (!readySent) {
+      readySent = true;
+      notify('ready');
+    }
+    if (document.head) icons.observe(document.head, {
       subtree: true, childList: true, attributes: true, attributeFilter: ['href', 'rel']
     });
-  }, { once: true });
-  window.addEventListener('pageshow', event => {
+    void favicon();
+  }
+
+  function onLoad(event) {
+    if (event.isTrusted) ready();
+  }
+
+  function onPageShow(event) {
     if (event.isTrusted && event.persisted) notify('ready');
-  });
+  }
+
+  function bindDocument() {
+    listen('keydown', keydown, true);
+    listen('pageshow', onPageShow);
+    if (document.readyState === 'complete' && document.documentElement) ready();
+    else listen('load', onLoad, { once: true });
+  }
+
+  // Agent Zero calls document.open/write/close to replace its splash. That
+  // removes window listeners but preserves the Document and the tab's lease.
+  // Watch only direct children, never the chat DOM or its individual messages.
+  new MutationObserver(records => {
+    if (!records.some(record => record.removedNodes.length)) return;
+    icons.disconnect();
+    current?.abort();
+    last = '';
+    bindDocument();
+  }).observe(document, { childList: true });
+  bindDocument();
 }

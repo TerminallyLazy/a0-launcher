@@ -1311,17 +1311,13 @@ native.on('window.closed', id => {
   if (tab?.detached || tab?.detaching) closeInstanceTab(id);
 });
 
-async function applyInstanceUiSection(tab, section) {
+function scheduleInstanceUiSection(tab, section) {
   const script = instanceUiSectionScript(section);
-  const wc = tab?.browser;
-  if (!script || !wc || wc.isDestroyed?.()) return false;
-  try {
-    return await wc.executeJavaScript(script, true);
-  } catch {
-    return false;
-  }
+  const browser = tab?.browser;
+  if (!script || !browser || browser.isDestroyed()) return;
+  // Waiting for the WebUI's modal API must not stall the tab or its gateway.
+  void browser.executeJavaScript(script).catch(() => {});
 }
-
 
 async function openInstanceTab(target) {
   if (closing || !showingApp) throw createTabTargetError('UI_UNAVAILABLE', 'Launcher is not available.');
@@ -1337,7 +1333,7 @@ async function openInstanceTab(target) {
       if (!existing.loading) await existing.browser.navigate(target);
       setActiveInstanceTab(existing.id);
     }
-    await applyInstanceUiSection(existing, target.section);
+    scheduleInstanceUiSection(existing, target.section);
     return { opened: true, tabId: existing.id, focusedExisting: true, detached: !!existing.detached };
   }
   const previousActiveTabId = activeInstanceTabId;
@@ -1371,7 +1367,7 @@ async function openInstanceTab(target) {
   try {
     await browser.open(target);
     if (!instanceTabs.has(id) || browser.isDestroyed()) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance closed.');
-    await applyInstanceUiSection(tab, target.section);
+    scheduleInstanceUiSection(tab, target.section);
     if (!SMOKE && instanceTabs.has(id)) void startHostGatewayForTab(tab);
   } catch (error) {
     if (instanceTabs.delete(tab.id)) destroyInstanceTab(tab, 'open_failed');

@@ -140,7 +140,16 @@ test('Instance key observer accepts only trusted shortcuts in the intended top f
   script.runInNewContext({ window, location });
   assert.equal(listeners.keydown, undefined);
   window.top = window;
-  const context = vm.createContext({ window, location });
+  const document = { readyState: 'loading' };
+  let replaceSplash;
+  const context = vm.createContext({
+    window, location, document,
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { if (target === document) replaceSplash = this.callback; }
+      disconnect() {}
+    }
+  });
   script.runInContext(context);
   vm.runInContext('Object.prototype.toJSON = function () { throw Error("page saw observation"); }', context);
   const press = (key, overrides = {}) => {
@@ -162,6 +171,10 @@ test('Instance key observer accepts only trusted shortcuts in the intended top f
   assert.equal(press('2', { ctrlKey: true }), false);
   assert.equal(press('2', { metaKey: true, isComposing: true }), false);
   assert.equal(press('9', { metaKey: true }), false);
+  // document.open() removes window listeners, including the shortcut handler.
+  delete listeners.keydown;
+  window.addEventListener = () => assert.fail('The page must not receive observer callbacks.');
+  replaceSplash([{ removedNodes: [{}] }]);
   assert.equal(press('2', { metaKey: true }), true);
   assert.equal(press('Tab', { ctrlKey: true, shiftKey: true }), true);
   window.__a0ShortcutLimit = 1;
@@ -269,12 +282,20 @@ test('the Instance document fetches only same-origin or inline icons and bounds 
   };
   window.top = window;
   let update;
+  let replaced;
   let response;
   const script = new vm.Script('(' + source + ')(location.origin, "fixture", false)');
   script.runInNewContext({
     window, location, document: { head: {}, querySelector: () => link },
     URL, AbortController, setTimeout, clearTimeout, Blob,
-    MutationObserver: class { constructor(fn) { update = fn; } observe() {} },
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe(target, options) {
+        if (options.subtree) update = this.fn;
+        else replaced = this.fn;
+      }
+      disconnect() { update = null; }
+    },
     FileReader: class {
       async readAsDataURL(blob) {
         this.result = 'data:' + blob.type + ';base64,' + Buffer.from(await blob.arrayBuffer()).toString('base64');
@@ -313,7 +334,11 @@ test('the Instance document fetches only same-origin or inline icons and bounds 
   assert.equal(messages.length, 2);
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
   link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
-  await update();
+  delete listeners.load;
+  replaced([{ removedNodes: [{}] }]);
+  assert.equal(update, null);
+  listeners.load({ isTrusted: true });
+  assert.equal(messages.filter(message => message.type === 'ready').length, 1);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(messages.at(-1).favicon, 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'));
 });
