@@ -6,6 +6,8 @@ This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No R
 
 The [first fully native desktop check](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50653285365) passed on Linux x64, Windows x64 and macOS ARM64 at `a8929d9` on 2026-12-20. The synthetic browser checks verified which window owned the Instance after detaching and reattaching it. The six packaged checks were outside that run.
 
+The [fully native package run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50654249117) at `60f4b9f` passed all ten jobs on 2026-12-20. The six package jobs ran the native interface on both x64 and ARM64 across macOS, Windows and Linux. The Mac jobs verified the disk images and launched the extracted ZIP. The Windows jobs installed, reinstalled, ran and removed isolated test installations. The Linux jobs exercised AppImage rollback and replacement. The Linux x64 runner also started, inspected, renamed, restarted and removed a disposable local container with the release-profile Rust service.
+
 On Apple Silicon the packaged native Launcher also displayed [Agent Zero’s WebUI](https://github.com/agent0ai/agent-zero/tree/a6e41ca5330af21371f15fc62798f09f0393eedb/webui) served over loopback. The login form and chat composer rendered in separate sessions at the same origin. Login and API responses were simulated. This check did not connect to a live Agent Zero backend.
 
 Exercise the 800 × 600 layout, the native onboarding and connection forms, and the project editor with a disposable test file. Drag a live tab, cancel with Escape and check keyboard selection. Confirm reload, detached access controls, reattachment and the installation guide. Check both Mac renderers for the original wordmark and an opaque title bar.
