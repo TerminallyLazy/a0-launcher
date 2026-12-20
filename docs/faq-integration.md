@@ -56,7 +56,7 @@ On Linux, first select the Instance tab or show its detached page. Use HTTPS or 
 
 ## Where do updates come from?
 
-Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the fork has no compatible release, the bundled installation guide is available offline. Choose **Retry update check** in the sidebar to check again.
+Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the latest release is missing or incompatible, Launcher uses the bundled guide. Choose **Check for updates** in the sidebar to check again. **Retry update check** appears if the check fails.
 
 - **Installation guide** updates contain a plain-text slide manifest and six PNG images. Launcher verifies the publisher, tag, size and digest of `content.json`. For the same installed version it tries the cached copy under `rune-content/`, then the bundled files if the network is unavailable. Older HTML dashboards cannot replace native controls.
 - **Executable updates** are offered separately. Choose **Continue** to open the current version, or **Download** to fetch an update. Review the source repository and confirm before installation. Launcher checks the file size and GitHub SHA-256 digest. A matching digest alone does not identify a signing publisher.

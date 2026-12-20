@@ -21,6 +21,8 @@ An input retains its editor while mounted. Lock inventory forms, Host access and
 
 Keep window ownership and request IDs on the native and service sides. Never send a detached action as a main window request. Recheck operation, Instance and project identity before accepting late responses. Keep destructive confirmations bound to the intended target. Do not let a covered page receive keys, pointer events or native media requests.
 
+Show Check for updates when the release feed has no stable build. Reserve Retry update check for failures.
+
 ## Verification
 
 Run `cargo test --locked` for native and service checks. The headless UI cases in `tests/native/` exercise Rune frames and accessibility information. Run `npm run test:smoke` for window ownership, loading, private IPC, separate browser sessions and installation walkthrough rendering. Review real captures for layout changes and verify the compact 800 × 600 window. Keep live Docker, OS prompts and actual credential-store tests separate from synthetic results.

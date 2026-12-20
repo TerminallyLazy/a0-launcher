@@ -228,7 +228,7 @@ pub(crate) fn toolbar(s: &mut State, action: &str) {
             let state = txt(&s.splash.update["state"]);
             if !matches!(
                 (action, state),
-                ("check", "error" | "up-to-date")
+                ("check", "error" | "up-to-date" | "no-release")
                     | ("download", "update-available")
                     | ("install", "downloaded")
             ) {
@@ -260,7 +260,12 @@ fn update_feedback(s: &mut State, result: Result<Value, String>) {
                 .as_str()
                 .unwrap_or("The update is no longer available."),
         ),
-        Ok(v) if matches!(txt(&v["state"]), "up-to-date" | "update-available") => {
+        Ok(v)
+            if matches!(
+                txt(&v["state"]),
+                "up-to-date" | "no-release" | "update-available"
+            ) =>
+        {
             message(s, txt(&v["message"]));
         }
         _ => {}

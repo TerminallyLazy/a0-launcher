@@ -102,13 +102,26 @@ async fn get_release(repo: &str, target: &str, explicit: bool) -> Result<Value> 
         .header("User-Agent", "Agent-Zero-Launcher")
         .send()
         .await?;
-    if target.is_empty() && response.status() == reqwest::StatusCode::NOT_FOUND {
+    let status = response.status();
+    ensure!(status.is_success() || (target.is_empty() && status == reqwest::StatusCode::NOT_FOUND));
+    let body = super::read_bounded(response, 1024 * 1024).await?;
+    eligible_release(status, target, serde_json::from_slice(&body)?)
+}
+
+fn eligible_release(status: reqwest::StatusCode, target: &str, release: Value) -> Result<Value> {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        ensure!(target.is_empty() && release["message"] == "Not Found");
         return Ok(Value::Null);
     }
-    ensure!(response.status().is_success());
-    let release: Value =
-        serde_json::from_slice(&super::read_bounded(response, 1024 * 1024).await?)?;
     let name = text(&release["tag_name"]);
+    ensure!(
+        status.is_success()
+            && !name.trim().is_empty()
+            && release["draft"].is_boolean()
+            && release["prerelease"].is_boolean()
+            && release["assets"].is_array(),
+        "Incomplete Launcher release metadata"
+    );
     if tag(name).is_ok_and(|canonical| canonical == name)
         && (target.is_empty() || name == target)
         && release["draft"] == false
@@ -179,8 +192,8 @@ impl Service {
             // packaged updater. The user may still choose a specific tag.
             *self.updates.release.borrow_mut() = Value::Null;
             return Ok(self.update_info(
-                "error",
-                "Could not find a stable Launcher release.",
+                "no-release",
+                "No compatible Launcher update was found.",
                 Value::Null,
             ));
         }
@@ -478,6 +491,31 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn latest_release_distinguishes_an_ineligible_tag_from_a_failed_check() -> Result<()> {
+        use reqwest::StatusCode;
+        let mut record =
+            json!({"tag_name":"v0.3.2-test","draft":false,"prerelease":false,"assets":[]});
+        assert!(eligible_release(StatusCode::OK, "", record.clone())?.is_null());
+        assert!(eligible_release(StatusCode::OK, "v1.11", record.clone()).is_err());
+        record["tag_name"] = "v1.11".into();
+        assert_eq!(
+            eligible_release(StatusCode::OK, "", record.clone())?,
+            record
+        );
+        let missing = json!({"message":"Not Found","status":"404"});
+        assert!(eligible_release(StatusCode::NOT_FOUND, "", missing.clone())?.is_null());
+        assert!(eligible_release(StatusCode::NOT_FOUND, "v1.11", missing).is_err());
+        assert!(eligible_release(StatusCode::NOT_FOUND, "", json!({})).is_err());
+        assert!(eligible_release(StatusCode::FORBIDDEN, "", record.clone()).is_err());
+        for field in ["tag_name", "draft", "prerelease", "assets"] {
+            let mut invalid = record.clone();
+            invalid[field] = Value::Null;
+            assert!(eligible_release(StatusCode::OK, "", invalid).is_err());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn missing_release_keeps_the_guide_and_manual_updates_available() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -487,10 +525,11 @@ mod tests {
             .await?;
         assert_eq!(dev["state"], "disabled");
         *service.updates.content.borrow_mut() = Some((dir.path().to_owned(), "v1.11".into()));
-        let failed = service.check_release(Value::Null, false)?;
-        assert_eq!(failed["state"], "error");
-        assert_eq!(failed["readyToContinue"], true);
-        assert_eq!(failed["ok"], false);
+        let empty = service.check_release(Value::Null, false)?;
+        assert_eq!(empty["state"], "no-release");
+        assert_eq!(empty["readyToContinue"], true);
+        assert_eq!(empty["ok"], true);
+        assert_eq!(service.download().await?["ok"], false);
         let retry = service.check_release(json!({"tag_name":"v1.11"}), false)?;
         assert_eq!(retry["state"], "up-to-date");
         assert_eq!(retry["readyToContinue"], true);

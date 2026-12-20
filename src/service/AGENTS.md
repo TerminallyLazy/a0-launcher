@@ -104,6 +104,8 @@ The same native executable starts a private `--launcher-service` process before 
 - The no-argument `beginLocalSetup` IPC saves local onboarding intent without installing a runtime. Sanitized state exposes only `new`, `local`, `complete`, or null for unknown onboarding; completion belongs to Docker Manager state, independently of the legacy Host access onboarding field.
 - The launcher should not create a system tray/menu-bar status icon. Keep the normal app window plus platform Dock/taskbar entry as the only shell presence.
 
+- A successful latest-release lookup with no eligible stable version returns `no-release`. Keep the bundled guide, manual version lookup and check action available. A transport failure remains an error and only a verified candidate can be downloaded.
+
 ## Verification
 
 Keep the dashboard preview in `smoke.rs` synthetic. Include saved icons and colours, running and stopped containers, and remote Instances. Never load real profiles or contact their servers for captures.

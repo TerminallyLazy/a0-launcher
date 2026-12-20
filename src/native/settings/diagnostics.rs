@@ -428,7 +428,7 @@ fn can_prepare(s: &State) -> bool {
         && !s.ui.busy
         && matches!(
             txt(&s.splash.update["state"]),
-            "error" | "update-available" | "up-to-date" | "downloaded"
+            "error" | "update-available" | "up-to-date" | "no-release" | "downloaded"
         )
 }
 
@@ -524,7 +524,7 @@ fn launcher(s: &State, width: f32) -> El {
     }
     let available = can_prepare(s);
     let action = match status {
-        "up-to-date" => Some(("check", "Check for updates")),
+        "up-to-date" | "no-release" => Some(("check", "Check for updates")),
         "error" => Some(("check", "Retry update check")),
         "update-available" => Some(("download", "Download update")),
         "downloaded" => Some((
@@ -612,6 +612,11 @@ mod update_tests {
                 "Could not open the installer. Try again.",
             ),
             ("up-to-date", true, "Launcher is up to date."),
+            (
+                "no-release",
+                true,
+                "No compatible Launcher update was found.",
+            ),
         ] {
             update_feedback(&mut s, Ok(json!({"state":state, "ok":ok, "message":text})));
             let notice = s.ui.notice.take().unwrap();

@@ -35,6 +35,8 @@ Guard the final update transaction against ordinary quit, return to an interacti
 
 Run blocking OS services outside the UI thread. On exit, give the worker time to stop gateway children before terminating it. A malformed or oversized worker frame must close the service channel. Use a temporary profile and the bundled interface in smoke mode.
 
+A release check with no eligible build keeps the check control available and never presents a download.
+
 ## Verification
 
 ```bash

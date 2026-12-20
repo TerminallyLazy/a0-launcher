@@ -15,7 +15,7 @@ enum Section {
 enum UpdateState {
     Disabled,
     Checking,
-    UpToDate,
+    Checkable,
     Error,
     UpdateAvailable,
     Downloading,
@@ -105,7 +105,7 @@ pub(crate) fn snapshot(state: &State) -> Snapshot {
         },
         update: match txt(&update["state"]) {
             "checking" => UpdateState::Checking,
-            "up-to-date" => UpdateState::UpToDate,
+            "up-to-date" | "no-release" => UpdateState::Checkable,
             "error" => UpdateState::Error,
             "update-available" => UpdateState::UpdateAvailable,
             "downloading" => UpdateState::Downloading,
@@ -380,7 +380,7 @@ fn update(s: &Snapshot) -> Option<El> {
         UpdateState::Disabled => return None,
         UpdateState::Checking => ("checking", "Checking…".into(), false, false),
         UpdateState::Error => ("check", "Retry update check".into(), true, false),
-        UpdateState::UpToDate => ("check", "Check for updates".into(), true, false),
+        UpdateState::Checkable => ("check", "Check for updates".into(), true, false),
         UpdateState::UpdateAvailable => ("download", "Download update".into(), true, true),
         UpdateState::Downloading => (
             "downloading",
