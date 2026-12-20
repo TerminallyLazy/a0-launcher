@@ -102,6 +102,9 @@ async fn get_release(repo: &str, target: &str, explicit: bool) -> Result<Value> 
         .header("User-Agent", "Agent-Zero-Launcher")
         .send()
         .await?;
+    if target.is_empty() && response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Value::Null);
+    }
     ensure!(response.status().is_success());
     let release: Value =
         serde_json::from_slice(&super::read_bounded(response, 1024 * 1024).await?)?;
@@ -113,7 +116,7 @@ async fn get_release(repo: &str, target: &str, explicit: bool) -> Result<Value> 
     {
         return Ok(release);
     }
-    if target.is_empty() && !explicit {
+    if target.is_empty() {
         return Ok(Value::Null);
     }
     bail!("Not a stable Launcher release")
@@ -172,9 +175,12 @@ impl Service {
     fn check_release(&self, release: Value, force: bool) -> Result<Value> {
         self.updates.staged.borrow_mut().take();
         if release.is_null() {
+            // A missing or incompatible latest release does not disable the
+            // packaged updater. The user may still choose a specific tag.
+            *self.updates.release.borrow_mut() = Value::Null;
             return Ok(self.update_info(
-                "disabled",
-                "No stable Launcher release is available.",
+                "error",
+                "Could not find a stable Launcher release.",
                 Value::Null,
             ));
         }
@@ -472,6 +478,25 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn missing_release_keeps_the_guide_and_manual_updates_available() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = Service::fixture(dir.path());
+        let dev = service
+            .update_action("check-launcher-update", &Value::Null)
+            .await?;
+        assert_eq!(dev["state"], "disabled");
+        *service.updates.content.borrow_mut() = Some((dir.path().to_owned(), "v1.11".into()));
+        let failed = service.check_release(Value::Null, false)?;
+        assert_eq!(failed["state"], "error");
+        assert_eq!(failed["readyToContinue"], true);
+        assert_eq!(failed["ok"], false);
+        let retry = service.check_release(json!({"tag_name":"v1.11"}), false)?;
+        assert_eq!(retry["state"], "up-to-date");
+        assert_eq!(retry["readyToContinue"], true);
+        Ok(())
+    }
+
     #[test]
     fn reinstall_uses_current_version_only_for_missing_or_empty_text() {
         for body in [json!({}), json!({"version":" "})] {

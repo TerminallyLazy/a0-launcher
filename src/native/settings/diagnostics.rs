@@ -464,13 +464,7 @@ fn prepare(s: &mut State) {
                 json!({"version":tag}),
                 |s, r| {
                     s.ui.settings.updates.preparing = false;
-                    match r {
-                        Err(e) => problem(s, e),
-                        Ok(v) if v["status"] == "busy" => {
-                            problem(s, "An update is already in progress.")
-                        }
-                        _ => {}
-                    }
+                    update_feedback(s, r);
                 },
             );
         },
@@ -530,7 +524,8 @@ fn launcher(s: &State, width: f32) -> El {
     }
     let available = can_prepare(s);
     let action = match status {
-        "up-to-date" | "error" => Some(("check", "Check for updates")),
+        "up-to-date" => Some(("check", "Check for updates")),
+        "error" => Some(("check", "Retry update check")),
         "update-available" => Some(("download", "Download update")),
         "downloaded" => Some((
             "install",
@@ -605,6 +600,28 @@ fn launcher(s: &State, width: f32) -> El {
 #[cfg(test)]
 mod update_tests {
     use super::*;
+
+    #[test]
+    fn manual_results_distinguish_failure_and_blocked_handoff_from_success() {
+        let mut s = State::default();
+        for (state, ok, text) in [
+            ("error", false, "Could not check for Launcher updates."),
+            (
+                "downloaded",
+                false,
+                "Could not open the installer. Try again.",
+            ),
+            ("up-to-date", true, "Launcher is up to date."),
+        ] {
+            update_feedback(&mut s, Ok(json!({"state":state, "ok":ok, "message":text})));
+            let notice = s.ui.notice.take().unwrap();
+            assert_eq!(notice.text, text);
+            assert_eq!(notice.error, !ok);
+        }
+        // Declining the native installer prompt keeps the verified file ready.
+        update_feedback(&mut s, Ok(json!({"state":"downloaded","ok":true})));
+        assert!(s.ui.notice.is_none());
+    }
 
     #[test]
     fn reinstall_selects_only_canonical_release_tags() {

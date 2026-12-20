@@ -241,12 +241,27 @@ pub(crate) fn toolbar(s: &mut State, action: &str) {
                 s,
                 &format!("{action}-launcher-update"),
                 Value::Null,
-                |s, result| {
-                    if let Err(e) = result {
-                        problem(s, e);
-                    }
-                },
+                update_feedback,
             );
+        }
+        _ => {}
+    }
+}
+
+// Only manual actions show a notice. Automatic startup status stays in the
+// rail and Diagnostics. A successful IPC reply can still report a failure.
+fn update_feedback(s: &mut State, result: Result<Value, String>) {
+    match result {
+        Err(e) => problem(s, e),
+        Ok(v) if v["status"] == "busy" => problem(s, "An update is already in progress."),
+        Ok(v) if v["ok"] == false => problem(
+            s,
+            v["message"]
+                .as_str()
+                .unwrap_or("The update is no longer available."),
+        ),
+        Ok(v) if matches!(txt(&v["state"]), "up-to-date" | "update-available") => {
+            message(s, txt(&v["message"]));
         }
         _ => {}
     }

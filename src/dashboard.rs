@@ -379,9 +379,8 @@ fn update(s: &Snapshot) -> Option<El> {
     let (action, label, enabled, primary) = match s.update {
         UpdateState::Disabled => return None,
         UpdateState::Checking => ("checking", "Checking…".into(), false, false),
-        UpdateState::Error | UpdateState::UpToDate => {
-            ("check", "Check for updates".into(), true, false)
-        }
+        UpdateState::Error => ("check", "Retry update check".into(), true, false),
+        UpdateState::UpToDate => ("check", "Check for updates".into(), true, false),
         UpdateState::UpdateAvailable => ("download", "Download update".into(), true, true),
         UpdateState::Downloading => (
             "downloading",
