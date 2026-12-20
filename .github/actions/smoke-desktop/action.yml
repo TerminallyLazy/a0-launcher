@@ -59,6 +59,10 @@ runs:
         fi
         test -x "$binary"
         npm run test:smoke -- "$binary"
+        if [[ -z "$BUNDLE" ]]; then
+          echo '[smoke] Checking the macOS CPU renderer'
+          RUNE_CPU_FIRST=only npm run test:smoke -- "$binary"
+        fi
 
     - name: Smoke test the Linux launcher under X11
       if: runner.os == 'Linux'

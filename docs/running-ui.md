@@ -45,6 +45,8 @@ npm run test:smoke
 
 The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The first tab must remain signed out. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
 
+Keep the test windows visible so Rune can lay out each page. On macOS, the test also checks which window owns the browser before and after reattachment. Run `RUNE_CPU_FIRST=only npm run test:smoke` to exercise the CPU renderer used on some Macs and virtual machines.
+
 This test skips Docker, real credentials, CLI maintenance and release downloads. To test an unpacked build, pass its actual executable as the sole argument, for example `npm run test:smoke -- "/path/to/Agent Zero Launcher.app/Contents/MacOS/a0-launcher"`.
 
 On Linux without a desktop, use the [CI virtual display settings](../.github/actions/smoke-desktop/action.yml).

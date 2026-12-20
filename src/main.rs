@@ -175,6 +175,18 @@ impl Surface {
         el
     }
 
+    #[cfg(target_os = "macos")]
+    fn shares_window(&self, doc: &Document) -> bool {
+        use wry::WebViewExtMacOS;
+        // A slot can be in *a* window throughout the move. Compare the
+        // actual WKWebView parents. Wry's ns_window() unwraps during transit.
+        let owner = |web: &WebView| web.webview().window();
+        matches!(
+            (self.web.as_ref().and_then(owner), doc.surface.web.as_ref().and_then(owner)),
+            (Some(child), Some(parent)) if std::ptr::eq(&*child, &*parent)
+        )
+    }
+
     #[cfg(target_os = "linux")]
     fn resize(&mut self) -> Result<()> {
         let size = self.requested.get();
@@ -223,10 +235,11 @@ impl PendingInstance {
 }
 
 // During reattachment the detached window can still own the browser until
-// the main window presents. Drop it after the Surface, even on tab close.
+// the main window takes ownership. Drop it after the Surface, even on tab close.
 struct ReturningWindow {
     request: u64,
     parent: WindowHandle,
+    #[cfg(not(target_os = "macos"))]
     armed: bool,
 }
 
@@ -417,8 +430,6 @@ impl State {
                     if let Err(e) = self.create_instance(id, payload) {
                         self.pipe().reply(Some(id), Err(e.to_string()));
                     } else if tx.window_visible() {
-                        // A hidden window wakes poll on reveal. Requesting a
-                        // presentation while covered would keep Rune awake.
                         Self::mount_after_frame(tx);
                     }
                     return true;
@@ -560,6 +571,16 @@ impl State {
             "confirmUpdate" => return Ok(Value::Bool(desktop::confirm_update(p))),
             "app.quit" => tx.request_quit(),
             "app.restart" => tx.request_relaunch(),
+            #[cfg(target_os = "macos")]
+            "smoke.ownsTab" if self.smoke_pass.is_some() => {
+                let owner = p["surface"]
+                    .as_str()
+                    .and_then(|name| self.documents.get(name));
+                let tab = self.instances.get(key);
+                return Ok(Value::Bool(
+                    matches!((tab, owner), (Some(tab), Some(doc)) if tab.surface.shares_window(doc)),
+                ));
+            }
             "smoke.finish" if self.smoke_pass.is_some() => {
                 let pass = p["ok"] == true;
                 self.smoke_pass
@@ -754,8 +775,7 @@ impl State {
     fn focus(&self, key: &str) {
         if let Some(doc) = self.documents.get(key) {
             if let Some(window) = &doc.window {
-                window.show();
-                window.focus();
+                window.open();
             }
             if doc.surface.slot.in_window()
                 && let Some(web) = &doc.surface.web
@@ -779,6 +799,7 @@ impl State {
         tab.returning = Some(ReturningWindow {
             request,
             parent,
+            #[cfg(not(target_os = "macos"))]
             armed: false,
         });
         self.focus(MAIN);
@@ -786,6 +807,7 @@ impl State {
         Ok(())
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn present_returning(&mut self, tx: &mut Tx) {
         if tx.window_key() != Some(MAIN) || !tx.window_visible() {
             return;
@@ -818,6 +840,11 @@ impl State {
     }
 
     fn mount_after_frame(tx: &mut Tx) {
+        // Rune's macOS CPU painter does not deliver after_presented callbacks.
+        // Poll the native slot on the next turn, just as on window reveal.
+        #[cfg(target_os = "macos")]
+        tx.wake_after(Duration::from_millis(16));
+        #[cfg(not(target_os = "macos"))]
         tx.after_presented(|s: &mut Self, _, tx| {
             if !s.closing
                 && let Err(error) = s.mount(tx)
@@ -848,7 +875,7 @@ impl State {
                 continue;
             }
             if !doc.surface.slot.in_window() {
-                pending = true;
+                pending |= tx.window_visible();
                 continue;
             }
             let assets = if key.starts_with("tag-") {
@@ -883,6 +910,22 @@ impl State {
             changed = true;
         }
         for (key, tab) in &mut self.instances {
+            // The macOS CPU painter moves the browser without a Metal
+            // presentation callback. Check AppKit's actual parent on the UI thread.
+            #[cfg(target_os = "macos")]
+            if tab.returning.is_some() && tx.window_key() == Some(MAIN) {
+                if self
+                    .documents
+                    .get(MAIN)
+                    .is_some_and(|doc| tab.surface.shares_window(doc))
+                {
+                    let request = tab.returning.take().unwrap().request;
+                    pipe.reply(Some(request), Ok(Value::Bool(true)));
+                    changed = true;
+                } else {
+                    pending |= tx.window_visible();
+                }
+            }
             let Some(open) = tab.pending.as_mut() else {
                 continue;
             };
@@ -993,6 +1036,7 @@ impl State {
             }
             tx.wake_after(Duration::from_millis(100));
         }
+        #[cfg(not(target_os = "macos"))]
         s.present_returning(tx);
         match s.mount(tx) {
             Ok(changed) => changed,

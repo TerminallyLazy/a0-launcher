@@ -1446,7 +1446,9 @@ async function detachInstanceTab(id) {
 async function reattachInstanceTab(id) {
   const tab = instanceTabs.get(id);
   if (!tab?.detached) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
+  if (SMOKE) console.error('[smoke] worker received reattach request');
   await native.request('instance.reattach', { id });
+  if (SMOKE) console.error('[smoke] native host confirmed reattachment');
   if (!instanceTabs.has(id)) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab closed.');
   tab.detached = false;
   tab.detachedContentVisible = true;
@@ -4192,6 +4194,9 @@ if (SMOKE) {
     if (body?.probe) {
       const tab = instanceTabs.get(body.probe);
       if (!tab?.canReload || (surface !== 'main' && surface !== tab.id)) return false;
+      // A tab may still have a full-sized viewport in its former window.
+      if (process.platform === 'darwin' &&
+          !await native.request('smoke.ownsTab', { id: tab.id, surface })) return false;
       // A fixed read from a live page verifies both the embedding and the
       // correlated result path used by Agent Zero's own page helpers.
       const session = await tab.browser.executeJavaScript(
