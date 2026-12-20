@@ -26,6 +26,8 @@ This scope owns:
 - `sidebar/rune-dashboard.js` mirrors section, live counts, health, busy state and bounded update labels to the Rune sidebar for the main window. Never forward Instance identities, URLs, paths, raw errors or the entire store. Reuse `dm:navigate` and the existing action facade. Recheck the modal, active tab and update stage before dispatch. A native press dismisses open card menus.
 - `sidebar/`: tab navigation, `dm:nav` event publication, and sidebar resource links. Treat session storage as optional. Start on Instances and keep navigation usable if the webview refuses storage access.
 - `official-versions/`: Version cards, activation dialog, saved Instance defaults, port/env overrides, data-loss acknowledgement, and run/switch actions.
+- `card-visuals.js` draws the saved icon or fallback and the Local or Remote label. Keep the decorative SVG hidden from assistive technology and derive its path from numeric values only.
+- `local-testing/` filters the displayed inventory by kind and words in visible card fields. Keep the search input mounted through live refresh, update the counts, and let the user clear a search with no results. Preserve selectable addresses and per-Instance controls.
 - `local-testing/`: local containers, per-instance action menus, rename, Colour/Icon selection, launcher-saved credential controls for local and saved remote Instances, clone/log inspection controls, remote instance CRUD, and instance opening.
 - `advanced/`: tabbed Dockerfile/Compose project workspace, subordinate custom image runner, diagnostics, and storage-volume maintenance.
 - `settings/`: port, workspace, Host access, and saved Instance provider/model defaults.

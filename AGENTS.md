@@ -64,7 +64,7 @@ Runtime and release contracts:
 A0_LAUNCHER_LOCAL_REPO=. npm start
 ```
 
-- Keep the header free of version text. Read the public Launcher version from `package.json` in the worker and pass it through the named metadata API.
+- Use the original two-line `app/assets/a0-fullDark.svg` wordmark in both the native sidebar and HTML header. Keep the header free of version text. Read the public Launcher version from `package.json` in the worker and pass it through the named metadata API.
 - Keep `package.json` and the root entries in `package-lock.json` aligned with the current two-segment release line, such as `1.2`, so local `npm start` runs do not show stale metadata.
 - Packaged builds select the publisher from build metadata. Use the bundled interface offline or verified `content.json` from the matching stable release of the same repository and version. Never execute arbitrary working-directory content in a packaged build.
 - One GitHub lookup feeds both startup checks. Rune owns the startup view, confirmation and platform update handoff. Require explicit download, then installation consent. Verify exact release asset identity, size and digest before installation. A CLI maintenance error must not block a Launcher update.

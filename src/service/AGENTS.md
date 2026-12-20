@@ -107,6 +107,8 @@ The same native executable starts a private `--launcher-service` process before 
 
 ## Verification
 
+Keep the dashboard preview in `smoke.rs` synthetic. Include saved icons and colours, running and stopped containers, and remote Instances. Never load real profiles or contact their servers for captures.
+
 Run Rust formatting, Clippy, `cargo test --locked` and `npm run test:smoke`. Native integration tests should use private temporary paths, fake Engine endpoints, simulated windows and in-memory credentials. Keep `live.rs` gated to the opt-in disposable Linux runner. No production build may contain an escape hatch for real Docker testing.
 
 ## Child DOX Index

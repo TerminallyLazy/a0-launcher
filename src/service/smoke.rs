@@ -112,10 +112,10 @@ impl Service {
 }
 
 fn demo_inventory() -> Value {
-    let local = |id: &str, name: &str, color: &str, port: u16| {
+    let local = |id: &str, name: &str, color: &str, icon: &str, port: u16| {
         let mut row = json!({
             "containerId":id, "containerName":format!("a0-{}",name.to_lowercase()), "instanceName":name,
-            "isBackendImage":true,"tag":"latest","versionTag":"latest","instanceColor":color,
+            "isBackendImage":true,"tag":"latest","versionTag":"latest","instanceColor":color,"instanceIcon":icon,
             "state":if port == 0 {"exited"} else {"running"}, "imageRef":"agent0ai/agent-zero:latest",
             "workspaceStorage":{"target":"/a0/usr","mode":"host_directory","persistent":true}
         });
@@ -123,20 +123,27 @@ fn demo_inventory() -> Value {
             row["uiUrl"] = format!("http://127.0.0.1:{port}/").into();
             row["ports"] =
                 json!([{"privatePort":80,"publicPort":port,"type":"tcp","ip":"127.0.0.1"}]);
+        } else {
+            row["status"] = if name == "Sandbox" {
+                "Exited (0) 18 minutes ago"
+            } else {
+                "Exited (0) 3 hours ago"
+            }
+            .into();
         }
         row
     };
-    let remote = |id: &str, name: &str, color: &str| {
+    let remote = |id: &str, name: &str, color: &str, icon: &str| {
         json!({
             "id":id,"name":name,"url":format!("https://{id}.example.org/"),
-            "color":color,"icon":"language","health":{"status":"online"}
+            "color":color,"icon":icon,"health":{"status":"online"}
         })
     };
     json!({
         "onboarding":"complete","runtime":{"state":"ready","platform":std::env::consts::OS},
         "versions":[{"id":"latest","displayVersion":"latest","category":"official_release","availability":"installed"}],
-        "containers":[local("abc123","Workspace","blue",8880),local("abc456","Sandbox","violet",0),
-            local("abc789","Research","green",8881),local("abcdef","Studio","amber",0)],
-        "remoteInstances":[remote("staging","Staging","rose"),remote("team","Team","cyan")]
+        "containers":[local("abc123","Workspace","blue","terminal",8880),local("abc456","Sandbox","violet","code",0),
+            local("abc789","Research","green","science",8881),local("abcdef","Studio","amber","auto_awesome",0)],
+        "remoteInstances":[remote("staging","Staging","rose","rocket_launch"),remote("team","Team","cyan","hub")]
     })
 }

@@ -250,6 +250,9 @@ function localCardsRenderKey(state = {}) {
     containers: Array.isArray(state?.containers) ? state.containers : [],
     remoteInstances: Array.isArray(state?.remoteInstances) ? state.remoteInstances : [],
     backgroundOperations: Array.isArray(state?.backgroundOperations) ? state.backgroundOperations : [],
+    favicons: (state?.instanceTabs?.tabs || [])
+      .filter(tab => tab.favicon)
+      .map(tab => [tab.containerId, tab.instanceId, tab.favicon]),
     cli: state?.cli || null,
     blockingOperationRunning: isBlockingOperationRunning(state)
   });
@@ -1369,7 +1372,71 @@ async function openLogsPanel(c) {
   renderLogsResult(backdrop, result);
 }
 
+// Filter the current inventory in place. Keep the input and menu handlers
+// mounted through typing, and reapply the selection after a live refresh.
+function selectInstanceKind(controls, kind) {
+  for (const button of controls.querySelectorAll("[data-kind]")) {
+    const selected = button.dataset.kind === kind;
+    button.classList.toggle("is-active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+}
+
+function filterInstances() {
+  const controls = byId("instanceFilters");
+  if (!controls) return;
+  const cards = byId("localList").querySelectorAll(".dm-instance-card");
+  const input = byId("instanceSearch");
+  const buttons = controls.querySelectorAll("[data-kind]");
+  controls.hidden = !cards.length;
+  if (!cards.length) {
+    input.value = "";
+    selectInstanceKind(controls, "all");
+  }
+  const kind = controls.querySelector('[aria-pressed="true"]').dataset.kind;
+  const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const counts = { all: 0, local: 0, remote: 0 };
+  for (const card of cards) {
+    const matches = words.every(word => card.dataset.search.includes(word));
+    if (matches) {
+      counts.all++;
+      counts[card.dataset.kind]++;
+    }
+    card.hidden = !matches || (kind !== "all" && card.dataset.kind !== kind);
+  }
+  for (const button of buttons) {
+    button.querySelector("span").textContent = counts[button.dataset.kind];
+  }
+  byId("instanceNoResults").hidden = !cards.length || counts[kind] > 0;
+}
+
+function bindInstanceFilters() {
+  const controls = byId("instanceFilters");
+  if (!controls || controls.dataset.bound) return;
+  controls.dataset.bound = "1";
+  const input = byId("instanceSearch");
+  const buttons = controls.querySelectorAll("[data-kind]");
+  const apply = () => {
+    closeCardMenus();
+    filterInstances();
+  };
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      selectInstanceKind(controls, button.dataset.kind);
+      apply();
+    });
+  }
+  input.addEventListener("input", apply);
+  byId("instanceNoResults").querySelector("button").addEventListener("click", () => {
+    input.value = "";
+    selectInstanceKind(controls, "all");
+    apply();
+    input.focus();
+  });
+}
+
 function bindActions() {
+  bindInstanceFilters();
   bindCardMenuDismissal();
   const runtimeBtn = byId("runtimeSetupBtn");
   if (runtimeBtn && !runtimeBtn.dataset.bound) {
@@ -1391,6 +1458,20 @@ function bindActions() {
   }
 }
 
+function appendInstanceCard(list, card, visual, body, footer) {
+  const name = visual.querySelector(".dm-card-title").textContent;
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", name);
+  const menu = footer.querySelector(".dm-card-menu-trigger");
+  if (menu) menu.setAttribute("aria-label", "Actions for " + name);
+  card.append(visual, body, footer);
+  // Search only what is displayed, excluding overflow menu actions.
+  const fields = card.querySelectorAll(".dm-card-title, .dm-card-instance-version, .dm-card-meta-line, .status");
+  card.dataset.search = [card.dataset.kind, ...Array.from(fields, field => field.textContent)]
+    .join(" ").toLowerCase();
+  list.appendChild(card);
+}
+
 function renderDockerInstance(list, c, state) {
   const operationRunning = isBlockingOperationRunning(state);
   const containerId = c?.containerId || "";
@@ -1403,20 +1484,20 @@ function renderDockerInstance(list, c, state) {
   const cliInstalling = state?.cli?.installing === true;
   const launcherCredentials = c?.launcherCredentials && typeof c.launcherCredentials === "object" ? c.launcherCredentials : null;
   const card = document.createElement("div");
-  card.className = "dm-card";
+  card.dataset.kind = "local";
+  card.className = "dm-card dm-instance-card";
 
   const visual = createInstanceVisual(displayName, {
     badge: visualBadge,
     seed: containerId || displayName,
-    color: c?.instanceColor || ""
+    color: c?.instanceColor || "",
+    icon: c?.instanceIcon,
+    favicon: state?.instanceTabs?.tabs?.find(tab => tab.containerId === containerId)?.favicon,
+    kind: "local"
   });
 
   const body = document.createElement("div");
   body.className = "dm-card-body";
-  const title = document.createElement("div");
-  title.className = "dm-card-title";
-  title.textContent = displayName;
-  body.appendChild(title);
 
   const meta = document.createElement("div");
   meta.className = "dm-card-meta";
@@ -1521,6 +1602,8 @@ function renderDockerInstance(list, c, state) {
     openBtn.className = "button confirm";
     openBtn.type = "button";
     openBtn.textContent = "Open UI";
+    openBtn.dataset.icon = "north_east";
+    openBtn.setAttribute("aria-label", "Open UI for " + displayName);
     openBtn.disabled = containerOperationRunning;
     openBtn.title = containerOperationRunning ? "An action is already queued for this instance" : "Open this instance";
     openBtn.addEventListener("click", () => openLocalInstanceUi());
@@ -1530,6 +1613,8 @@ function renderDockerInstance(list, c, state) {
     startBtn.className = "button confirm";
     startBtn.type = "button";
     startBtn.textContent = "Start";
+    startBtn.dataset.icon = "play_arrow";
+    startBtn.setAttribute("aria-label", "Start " + displayName);
     startBtn.disabled = containerOperationRunning;
     startBtn.addEventListener("click", () => {
       window.dockerManagerActions?.startLocalInstance?.(containerId);
@@ -1664,10 +1749,7 @@ function renderDockerInstance(list, c, state) {
 
   footer.appendChild(actions);
 
-  card.appendChild(visual);
-  card.appendChild(body);
-  card.appendChild(footer);
-  list.appendChild(card);
+  appendInstanceCard(list, card, visual, body, footer);
 }
 
 function renderRemoteInstance(list, remote, state) {
@@ -1676,20 +1758,20 @@ function renderRemoteInstance(list, remote, state) {
   const displayName = remote?.name || "Remote instance";
   const launcherCredentials = remote?.launcherCredentials && typeof remote.launcherCredentials === "object" ? remote.launcherCredentials : null;
   const card = document.createElement("div");
-  card.className = "dm-card";
+  card.dataset.kind = "remote";
+  card.className = "dm-card dm-instance-card";
 
   const visual = createInstanceVisual(displayName, {
     badge: instanceVisualBadge(remote),
     seed: remoteInstanceVisualSeed(remote),
-    color: remote?.color || ""
+    color: remote?.color || "",
+    icon: remote?.icon,
+    favicon: state?.instanceTabs?.tabs?.find(tab => tab.instanceId === remote?.id)?.favicon,
+    kind: "remote"
   });
 
   const body = document.createElement("div");
   body.className = "dm-card-body";
-  const title = document.createElement("div");
-  title.className = "dm-card-title";
-  title.textContent = displayName;
-  body.appendChild(title);
 
   const meta = document.createElement("div");
   meta.className = "dm-card-meta";
@@ -1730,6 +1812,8 @@ function renderRemoteInstance(list, remote, state) {
   openBtn.className = "button confirm";
   openBtn.type = "button";
   openBtn.textContent = "Open UI";
+  openBtn.dataset.icon = "north_east";
+  openBtn.setAttribute("aria-label", "Open UI for " + displayName);
   openBtn.addEventListener("click", openRemoteInstanceUi);
   actions.appendChild(openBtn);
 
@@ -1819,10 +1903,7 @@ function renderRemoteInstance(list, remote, state) {
 
   footer.appendChild(actions);
 
-  card.appendChild(visual);
-  card.appendChild(body);
-  card.appendChild(footer);
-  list.appendChild(card);
+  appendInstanceCard(list, card, visual, body, footer);
 }
 
 let lastLocalRenderKey = "";
@@ -1860,6 +1941,7 @@ function render(state) {
 
   list.innerHTML = "";
   if (!containers.length && !remoteInstances.length) {
+    filterInstances();
     renderEmptyInstances(list, state);
     return;
   }
@@ -1870,6 +1952,7 @@ function render(state) {
   for (const remote of remoteInstances) {
     renderRemoteInstance(list, remote, state);
   }
+  filterInstances();
 }
 
 export {

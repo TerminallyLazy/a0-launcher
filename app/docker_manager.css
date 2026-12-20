@@ -29,6 +29,8 @@ body {
   --dm-surface-strong: color-mix(in srgb, var(--color-panel) 92%, var(--color-background) 8%);
   --dm-blue: var(--color-highlight);
   --dm-radius-max: 6px;
+  --dm-inventory-border: #33363e;
+  --dm-inventory-card: #1b1d22;
   --dm-page-gutter-x: clamp(1rem, 2.2vw, 3rem);
   --dm-page-gutter-y: clamp(1rem, 1.6vw, 2rem);
   --dm-layout-gap: clamp(1rem, 1.6vw, 2rem);
@@ -89,9 +91,47 @@ body {
   display: none;
 }
 
+.dm-native-dashboard {
+  --dm-page-gutter-x: 24px;
+  --dm-page-gutter-y: 16px;
+  --dm-heading-size: 26px;
+}
+
+@media (max-width: 761px) {
+  .dm-native-dashboard {
+    --dm-page-gutter-x: 16px;
+    --dm-heading-size: 22px;
+  }
+}
+
+.dm-native-dashboard .dm-tab-content .sv-card {
+  padding-block-start: 8px;
+}
+
+.dm-native-dashboard .sv-card-head {
+  min-height: 2rem;
+  margin-bottom: 1.375rem;
+}
+
+.dm-native-dashboard .sv-card-head > :first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.85rem;
+}
+
 .dm-native-dashboard .sv-section-heading {
   color: var(--color-text);
-  font-size: 1.125rem;
+  font: 650 var(--dm-heading-size)/1.2 system-ui, sans-serif;
+  letter-spacing: -0.026em;
+}
+
+.dm-native-dashboard :is(.dm-settings-tabs, .dm-advanced-tabs) {
+  margin-top: 0;
+}
+
+.dm-native-dashboard :is(.dm-settings-tab, .dm-advanced-tab) {
+  font-weight: 500;
 }
 
 /* The rail already sits outside this viewport. Two cards still fit in
@@ -696,65 +736,320 @@ body {
   font-size: 2.35rem;
 }
 
-.dm-card-instance-visual {
-  --dm-instance-visual-bg: color-mix(in srgb, var(--dm-version-bg) 68%, var(--color-panel));
-  position: relative;
-  overflow: visible;
-  align-items: center;
-  padding: 1.1rem 1rem 2.25rem;
-  background: linear-gradient(
-    to bottom,
-    var(--dm-instance-visual-bg) 0%,
-    var(--dm-instance-visual-bg) 68%,
-    color-mix(in srgb, var(--dm-instance-visual-bg) 46%, var(--dm-surface-strong) 54%) 88%,
-    var(--dm-surface-strong) 100%
-  );
-  border-bottom-color: transparent;
+.dm-native-instance-tools .dm-page:has(.dm-tab-content[data-tab="sessions"].active) {
+  --dm-page-gutter-y: 0px;
 }
 
-.dm-card-instance-name {
+.dm-native-instance-tools .dm-tab-content[data-tab="sessions"] .sv-card {
+  padding-block: 0 1.5rem;
+}
+
+.dm-instance-filters,
+.dm-instance-no-results {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.dm-instance-filters .dm-segmented-control,
+.dm-native-dashboard .dm-official-head .dm-segmented-control,
+.dm-instance-search {
+  height: 2.25rem;
+  border-color: var(--dm-inventory-border);
+  border-radius: var(--dm-radius-max);
+  background: var(--dm-inventory-card);
+}
+
+.dm-instance-filters .dm-segmented-button,
+.dm-native-dashboard .dm-official-head .dm-segmented-button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-inline: 0.85rem;
+  height: 100%;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.dm-instance-filters .dm-segmented-button.is-active,
+.dm-native-dashboard .dm-official-head .dm-segmented-button.is-active {
+  background: #383c45;
+  box-shadow: inset 0 1px 0 #ffffff0d, 0 1px 3px #0002;
+}
+
+.dm-instance-filters .dm-segmented-button span {
+  color: #a4adbd;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.75rem;
+}
+
+.dm-instance-search {
+  width: clamp(12rem, 24vw, 19rem);
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding-inline: 0.75rem;
+  color: #9ba2af;
+  border: 1px solid var(--dm-inventory-border);
+  cursor: text;
+}
+
+.dm-instance-search .material-symbols-outlined {
+  font-size: 1.125rem;
+}
+
+.dm-instance-search input[type="search"] {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--color-text);
+  background: transparent;
+  color-scheme: dark;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+}
+
+.dm-instance-search input::placeholder {
+  color: #9ba2af;
+}
+
+.dm-instance-search:focus-within,
+.dm-instance-filters button:focus-visible {
+  outline: 2px solid #9abaef;
+  outline-offset: -2px;
+}
+
+.dm-instance-no-results {
+  min-height: 12rem;
+  justify-content: center;
+  flex-direction: column;
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+#localList {
+  gap: clamp(0.875rem, 1.65vw, 1.25rem);
+}
+
+.dm-instance-card {
+  --dm-card-padding: 1.125rem;
+  background: var(--dm-inventory-card);
+  border-color: var(--dm-inventory-border);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.dm-instance-card:hover {
+  transform: none;
+  border-color: #535969;
+  background: var(--dm-inventory-card);
+}
+
+.dm-card-instance-visual {
+  --dm-ink: color-mix(in srgb, var(--dm-version-fg) 86%, white);
   position: relative;
-  z-index: 1;
+  isolation: isolate;
+  overflow: hidden;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  align-content: flex-end;
+  row-gap: 0.5rem;
+  padding: 6.5rem var(--dm-card-padding) 0;
+  aspect-ratio: auto;
+  min-height: 9rem;
+  border: 0;
+  border-radius: 11px 11px 0 0;
+  background:
+    linear-gradient(transparent 35%, var(--dm-inventory-card) 95%),
+    radial-gradient(ellipse at 85% 12%, color-mix(in srgb, var(--dm-version-fg) 18%, transparent), transparent 72%),
+    color-mix(in srgb, var(--dm-version-bg) 66%, var(--dm-inventory-card));
+}
+
+.dm-instance-contours {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  right: 0;
+  height: 9rem;
+  width: calc(100% - 6.75rem);
+  pointer-events: none;
+  fill: none;
+  stroke: var(--dm-ink);
+  stroke-width: 0.8;
+  opacity: 0.75;
+  mask-image: radial-gradient(ellipse 79% 61% at 77% 25%, black 12%, transparent 97%);
+}
+
+.dm-instance-identity {
+  position: absolute;
+  top: var(--dm-card-padding);
+  left: var(--dm-card-padding);
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  /* Users can choose any six-digit colour, including black. */
+  color: color-mix(in srgb, var(--dm-version-fg) 35%, white);
+  font-size: 0.785rem;
+  font-weight: 500;
+}
+
+@supports (color: oklch(from red max(l, 0.82) c h)) {
+  .dm-instance-identity { color: oklch(from var(--dm-ink) max(l, 0.82) c h); }
+}
+
+.dm-instance-emblem {
+  display: grid;
+  place-items: center;
+  width: 2.625rem;
+  height: 2.625rem;
+  border: 1px solid var(--dm-version-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dm-version-fg) 12%, #13151a);
+  box-shadow: inset 0 1px 0 #ffffff08;
+}
+
+.dm-instance-emblem .material-symbols-outlined {
+  font-size: 1.5rem;
+}
+
+.dm-instance-emblem .dm-instance-favicon {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.dm-instance-emblem .dm-instance-favicon[src$="/assets/darkSymbol.svg"] {
+  filter: brightness(1.7);
+}
+
+.dm-instance-card .dm-card-instance-name {
+  min-width: 0;
   display: -webkit-box;
-  max-width: calc(100% - 1rem);
   overflow: hidden;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  color: var(--dm-version-fg);
-  font-size: 2.85rem;
-  font-weight: 700;
-  line-height: 1.08;
-  text-align: center;
-  filter: drop-shadow(0 0.45rem 1.35rem color-mix(in srgb, var(--dm-version-fg) 24%, transparent));
-}
-
-.dm-card-instance-visual.is-long .dm-card-instance-name {
-  font-size: 2.35rem;
+  font-size: 1.3rem;
+  letter-spacing: -0.018em;
+  font-weight: 500;
+  line-height: 1.25;
 }
 
 .dm-card-instance-visual.is-compact .dm-card-instance-name {
-  font-size: 1.85rem;
+  font-size: 1.1rem;
 }
 
 .dm-card-instance-version {
-  position: absolute;
-  right: 0.85rem;
-  bottom: 0.58rem;
-  z-index: 1;
-  max-width: calc(100% - 1.7rem);
-  min-height: 1.25rem;
-  padding: 0.18rem 0.45rem;
-  border: 1px solid var(--dm-version-border);
-  border-radius: var(--dm-radius-max);
-  background: color-mix(in srgb, var(--color-panel) 78%, var(--dm-version-bg));
-  color: var(--dm-version-fg);
-  font-size: 0.72rem;
-  font-weight: 600;
-  line-height: 1.1;
+  flex: none;
+  max-width: 100%;
+  margin-bottom: 0.125rem;
+  padding: 0.125rem 0.375rem;
+  border: 1px solid #ffffff18;
+  border-radius: 4px;
+  color: #bbbfc9;
+  font: 0.725rem/1.35 ui-monospace, "SFMono-Regular", Consolas, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dm-instance-card .dm-card-body {
+  padding: 0.45rem var(--dm-card-padding) 1.125rem;
+  min-height: 2.75rem;
+}
+
+.dm-instance-card .dm-card-meta {
+  gap: 0.125rem;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  color: #aeb5c2;
+}
+
+.dm-instance-card .dm-card-footer {
+  background: transparent;
+  border-top: 1px solid var(--dm-inventory-border);
+  border-radius: 0;
+  padding: 0.825rem 0;
+  margin-inline: var(--dm-card-padding);
+  flex-wrap: wrap;
+}
+
+.dm-instance-card .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0;
+  border: 0;
+  font-size: 0.78rem;
+  font-weight: 450;
+  background: transparent;
+  color: #adb3c0;
+}
+
+.dm-instance-card .status::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dm-instance-card :is(.status-online, .status-running) { color: #6cdaad; }
+.dm-instance-card .status-offline { color: #ff9ba6; }
+.dm-instance-card .status-update { color: #a2c3ff; }
+
+.dm-instance-card .dm-card-actions .button {
+  background: #2b2e35;
+  border: 1px solid #ffffff12;
+  font-size: 0.8rem;
+  font-weight: 500;
+  min-height: 2rem;
+  padding-inline: 0.625rem;
+  transition: background-color 100ms;
+}
+
+.dm-instance-card .dm-card-actions .dm-card-menu-trigger {
+  background: transparent;
+  border-color: transparent;
+  min-width: 2rem;
+  width: 2rem;
+  padding: 0;
+  color: #c6cbd5;
+}
+
+.dm-instance-card .dm-card-actions .button[data-icon]::before {
+  content: attr(data-icon);
+  font: 1rem/1 "Material Symbols Outlined";
+  font-feature-settings: "liga";
+}
+
+.dm-instance-card .dm-card-actions .button:hover:not(:disabled) {
+  transform: none;
+  background: #3b404b;
+}
+
+.dm-instance-card .dm-card-actions .button:active:not(:disabled) {
+  background: #252931;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-instance-card, .dm-instance-card .button { transition: none; }
+}
+
+@media (prefers-contrast: more) {
+  .dm-instance-card { --dm-inventory-border: #848894; }
+  .dm-instance-contours { display: none; }
+  .dm-instance-identity { color: var(--color-text); }
 }
 
 .dm-card-body {
@@ -911,10 +1206,17 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: min(26rem, calc(100vh - 18rem));
+  min-height: clamp(16rem, calc(100vh - 7rem), 36rem);
   padding: 2rem 1rem;
-  border: 1px dashed var(--dm-line-soft);
-  border-radius: var(--dm-radius-max);
+  background: radial-gradient(ellipse 44% 58% at 50% 40%, #283d613b, transparent);
+}
+
+.dm-install-empty-content::before {
+  content: "";
+  width: 4rem;
+  height: 4rem;
+  background: #99bbea;
+  mask: url("assets/darkSymbol.svg") center / contain no-repeat;
 }
 
 .dm-install-empty-content {
@@ -928,8 +1230,8 @@ body {
 .dm-install-empty-title {
   margin: 0;
   color: var(--color-text);
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: 1.25rem;
+  font-weight: 500;
 }
 
 .dm-install-empty-copy {
@@ -2000,6 +2302,12 @@ body {
   border-radius: var(--dm-radius-max);
   background: var(--color-panel);
   box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.42);
+}
+
+.dm-native-dashboard .dm-dialog {
+  background: var(--dm-inventory-card);
+  border-color: var(--dm-inventory-border);
+  border-radius: 12px;
 }
 
 #dmConfirmDialog {
@@ -3955,6 +4263,21 @@ body.dm-instance-home-active .dm-page {
   #advancedPruneVolumesBtn,
   #saveSettingsBtn {
     width: 100%;
+  }
+}
+
+/* At the minimum desktop size the native toolbar leaves 520 points for the
+ * form. Keep the Host access choice in view before expanding any options. */
+@media (min-width: 540px) and (max-height: 575px) {
+  #remoteInstanceDialog .dm-inline-field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #remoteInstanceDialog :is(.dm-dialog-header, .dm-dialog-footer) {
+    padding-block: 0.625rem;
+  }
+  #remoteInstanceDialog .dm-dialog-body {
+    padding-block: 0.75rem;
+    gap: 0.7rem;
   }
 }
 

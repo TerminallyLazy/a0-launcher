@@ -133,6 +133,35 @@ function createVersionVisual(value, options = {}) {
   return visual;
 }
 
+// A single static path per card. The same Instance keeps its silhouette
+// across refreshes, version changes and renames. Only numbers enter the path.
+function instanceContours(seed) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "dm-instance-contours");
+  svg.setAttribute("viewBox", "106 0 234 128");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const wave = document.createElementNS(ns, "path");
+  const hash = hashText(seed);
+  const ridge = 169 + hash % 100;
+  const crest = 7 + (hash >>> 8) % 37;
+  const rise = (hash >>> 16) % 98;
+  const bend = (hash >>> 24) % 4 - 1.5;
+  const curves = [];
+  for (let i = 0; i < 28; i++) {
+    const x = ridge + (i - 14) * bend;
+    const y = crest + i * 2.8;
+    curves.push([
+      "M 0", 98 + i, "C", x - 96, 148 - 3 * i, x - 65, y, x, y,
+      "C", x + 62, y, 325, 118 - rise + i, 404, rise + i * 2
+    ].join(" "));
+  }
+  wave.setAttribute("d", curves.join(" "));
+  svg.appendChild(wave);
+  return svg;
+}
+
 function createInstanceVisual(value, options = {}) {
   const label = String(value || "").trim() || "Instance";
   const badge = versionVisualLabel(options.badge || options.version || "", "");
@@ -147,7 +176,8 @@ function createInstanceVisual(value, options = {}) {
   visual.setAttribute("aria-label", badge ? `${label}, version ${badge}` : label);
 
   const text = document.createElement("span");
-  text.className = "dm-card-instance-name";
+  text.className = "dm-card-title dm-card-instance-name";
+  text.title = label;
   text.textContent = label;
   visual.appendChild(text);
 
@@ -155,9 +185,19 @@ function createInstanceVisual(value, options = {}) {
     const chip = document.createElement("span");
     chip.className = "dm-card-instance-version";
     chip.textContent = badge;
+    chip.title = badge;
     visual.appendChild(chip);
   }
 
+  if (options.kind) {
+    const identity = document.createElement("span");
+    identity.className = "dm-instance-identity";
+    const icon = document.createElement("span");
+    icon.className = "dm-instance-emblem";
+    icon.appendChild(createInstanceIcon(options));
+    identity.append(icon, options.kind === "remote" ? "Remote" : "Local");
+    visual.append(instanceContours(seed), identity);
+  }
   return visual;
 }
 

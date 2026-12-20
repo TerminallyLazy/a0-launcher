@@ -139,6 +139,34 @@
     const capture = await window.__a0Smoke({ preview: 'dashboard' });
     await until(() => document.querySelectorAll('#localList .dm-card-title').length === 6 &&
       !document.getElementById('createLocalInstanceBtn').disabled, 'mixed dashboard did not render');
+    const search = document.getElementById('instanceSearch');
+    const choose = kind => document.querySelector('#instanceFilters [data-kind="' + kind + '"]').click();
+    const results = () => document.querySelectorAll('#localList .dm-instance-card:not([hidden])');
+    const find = value => {
+      search.value = value;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    choose('remote');
+    check(results().length === 2, 'remote filter included local Instances');
+    find('TEAM example.org');
+    check(results().length === 1 && results()[0].querySelector('.dm-card-title').textContent === 'Team',
+      'search did not match the remote name and address');
+    // Force a card rebuild as a refresh starts and finishes.
+    const before = results()[0];
+    const state = window.__dmLastState;
+    for (const detail of [{ ...state, loading: !state.loading }, state]) {
+      window.dispatchEvent(new CustomEvent('dm:state', { detail }));
+    }
+    check(search.value === 'TEAM example.org' && results().length === 1 && results()[0] !== before,
+      'refresh failed to rebuild the filtered inventory');
+    choose('local');
+    check(!results().length && !document.getElementById('instanceNoResults').hidden, 'missing filter recovery');
+    document.querySelector('#instanceNoResults button').click();
+    check(results().length === 6 && !search.value, 'could not restore the full inventory');
+    search.blur();
+    check(Array.from(results()).every(item => item.scrollWidth <= item.clientWidth + 1 &&
+      item.querySelectorAll('.dm-card-title').length === 1 && item.querySelector('.dm-instance-emblem > *')),
+      'an Instance card overflowed or lost its identity');
     await report('local and remote cards ready');
     if (capture) await pause(3500);
     await window.__a0Smoke({ preview: 'install' });

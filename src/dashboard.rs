@@ -86,7 +86,7 @@ pub fn acknowledge(web: &WebView, tools: bool) {
 pub fn width(state: &State, key: &str, window_width: f32) -> f32 {
     if key == MAIN && state.active.is_none() && state.dashboard.as_ref().is_some_and(|s| !s.active)
     {
-        (window_width * 0.175).round().clamp(184., 238.)
+        (window_width * 0.19).round().clamp(184., 256.)
     } else {
         0.
     }
@@ -113,11 +113,11 @@ fn send_action(state: &mut State, action: &'static str, tx: &mut Tx) {
 }
 
 const WHITE: u32 = 0xf4f4f4;
-const GRAY: u32 = 0xb5b5b5;
+const GRAY: u32 = 0xb5b9c3;
 const SOFT_BLUE: u32 = 0x9abaef;
 const GREEN: u32 = 0x68d89f;
 const AMBER: u32 = 0xefbd70;
-const LINE: u32 = 0x303030;
+const LINE: u32 = 0x303339;
 
 const fn glyph(name: &'static str, body: &'static str) -> Icon {
     Icon {
@@ -127,9 +127,21 @@ const fn glyph(name: &'static str, body: &'static str) -> Icon {
     }
 }
 
-static PLAY: Icon = glyph(
-    "a0-play",
-    r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.8 16 12 10 16.2Z" fill="currentColor"/>"#,
+static GRID: Icon = glyph(
+    "a0-instances",
+    r#"<g stroke="currentColor" stroke-width="1.8" fill="none"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></g>"#,
+);
+static BOOK: Icon = glyph(
+    "a0-docs",
+    r#"<path d="M12 6v14C9 17 6 17 2 17V4c4 0 7 0 10 2 3-2 6-2 10-2v13c-4 0-7 0-10 3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+static CHART: Icon = glyph(
+    "a0-api",
+    r#"<path d="M4 4v16h16M9 15V9m5 6V4m5 11v-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+static HELP: Icon = glyph(
+    "a0-support",
+    r#"<g stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.6 2.5c-1.2.7-1.6 1.1-1.6 2.3m0 3v.1"/></g>"#,
 );
 static DOWNLOAD: Icon = glyph(
     "a0-download",
@@ -167,17 +179,18 @@ fn button(action: &'static str, label: &str, enabled: bool) -> El {
     if enabled {
         button
             .focusable(true)
-            .hover(Color::srgb(0x292929))
-            .press(Color::srgb(0x343434))
+            .hover(Color::srgb(0x292c32))
+            .press(Color::srgb(0x353941))
             .on_press(move |s: &mut State, tx: &mut Tx| send_action(s, action, tx))
     } else {
         button.disabled(true)
     }
 }
 
-fn link(action: &'static str, label: &'static str) -> El {
+fn link(action: &'static str, label: &'static str, glyph: &'static Icon) -> El {
     button(action, label, true)
-        .h(29.)
+        .h(33.)
+        .child(icon(glyph, 16.).color(Color::srgb(GRAY)).a11y_hidden())
         .child(
             text(label)
                 .font(rune::tok::type_::BODY)
@@ -195,17 +208,17 @@ fn navigation(s: &Snapshot) -> El {
         .gap(3.)
         .w_full();
     for (section, action, label, image) in [
-        (Section::Sessions, "sessions", "Instances", &PLAY),
+        (Section::Sessions, "sessions", "Instances", &GRID),
         (Section::Versions, "versions", "Versions", &DOWNLOAD),
         (Section::Advanced, "advanced", "Advanced", &TERMINAL),
         (Section::Settings, "settings", "Settings", &SETTINGS),
     ] {
         let selected = section == s.section;
-        let mut item = button(action, label, true).h(38.).a11y_selected(selected);
+        let mut item = button(action, label, true).h(40.).a11y_selected(selected);
         if selected {
             item = item
-                .fill(Color::srgb(0x1d2c46))
-                .hover(Color::srgb(0x253755));
+                .fill(Color::srgb(0x223450))
+                .hover(Color::srgb(0x2c4065));
         }
         item = item
             .child(
@@ -374,7 +387,7 @@ fn update(s: &Snapshot) -> Option<El> {
     )
 }
 
-pub(super) const TOOLS_HEIGHT: f32 = 64.;
+pub(super) const TOOLS_HEIGHT: f32 = 80.;
 static PLUS: Icon = glyph(
     "a0-add-instance",
     r#"<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
@@ -394,12 +407,12 @@ fn action_button(
         .key(format!("dashboard-{action}"))
         .role("button")
         .label(label)
-        .h(35.)
+        .h(36.)
         .px(12.)
-        .radius(7.)
+        .radius(6.)
         .gap(6.)
         .center_y()
-        .fill(Color::srgb(if primary { 0x2d60c8 } else { 0x2a2a2a }))
+        .fill(Color::srgb(if primary { 0x3065d3 } else { 0x2b2e34 }))
         .focus_ring(2., 1., Color::srgb(SOFT_BLUE))
         .child(icon(image, 16.).color(Color::srgb(WHITE)).a11y_hidden())
         .child(
@@ -411,7 +424,7 @@ fn action_button(
     if enabled {
         item = item
             .focusable(true)
-            .hover(Color::srgb(if primary { 0x356edb } else { 0x343434 }))
+            .hover(Color::srgb(if primary { 0x356edb } else { 0x353941 }))
             .press(Color::srgb(if primary { 0x2651a9 } else { 0x222222 }))
             .on_press(move |state: &mut State, tx: &mut Tx| send_action(state, action, tx));
     } else {
@@ -440,7 +453,7 @@ pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
         .label("Instances")
         .child(
             text("Instances")
-                .font(TextStyle::new(20., 600.))
+                .font(TextStyle::new(if compact { 22. } else { 26. }, 600.))
                 .color(Color::srgb(WHITE))
                 .role("heading"),
         )
@@ -485,29 +498,38 @@ pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
         tools.connect,
     ));
     if s.blocked || s.update == UpdateState::Installing {
-        bar = bar.inert().opacity(0.45);
+        // Extend the document's modal scrim across the native toolbar.
+        bar = bar.inert().child(
+            el().absolute(0., 0.)
+                .size(width, TOOLS_HEIGHT)
+                .fill(Color::srgb(0).alpha(0.56))
+                .a11y_hidden(),
+        );
     }
     Some((bar, TOOLS_HEIGHT))
 }
 
-pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32, glass: bool) -> El {
+pub fn rail(s: &Snapshot, wordmark: Option<&Image>, width: f32, height: f32, glass: bool) -> El {
+    // Match the 14.5rem HTML header and its 4:1 viewBox. The SVG includes its own inset.
+    let mark_width = (width - 10.).min(232.);
     let mut brand = row()
         .key("dashboard-brand")
-        .h(42.)
-        .center_y()
-        .gap(9.)
-        .px(7.)
+        .w_full()
+        .h(58.)
+        .center()
         .role("heading")
-        .label("Agent Zero");
-    if let Some(logo) = logo {
-        brand = brand.child(el().size(34., 34.).pixels(logo.pixels()).a11y_hidden());
-    }
-    brand = brand.child(
-        text("Agent Zero")
-            .font(TextStyle::new(18., 600.))
-            .color(Color::srgb(WHITE))
+        .label("Agent Zero Launcher");
+    if let Some(mark) = wordmark {
+        brand = brand.child(
+            el().absolute(
+                (width - 24. - mark_width) / 2.,
+                (58. - mark_width / 4.) / 2.,
+            )
+            .size(mark_width, mark_width / 4.)
+            .pixels(mark.pixels())
             .a11y_hidden(),
-    );
+        );
+    }
     let refresh = if s.loading {
         "Refreshing…"
     } else {
@@ -517,8 +539,8 @@ pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32, glass: 
         .w_full()
         .h_full()
         .px(12.)
-        .py(16.)
-        .gap(12.)
+        .py(if height < 660. { 10. } else { 16. })
+        .gap(if height < 660. { 8. } else { 15. })
         .child(brand)
         .child(navigation(s))
         .child(spacer())
@@ -527,17 +549,17 @@ pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32, glass: 
                 .role("navigation")
                 .label("Agent Zero resources")
                 .w_full()
-                .child(link("docs", "Docs"))
-                .child(link("apiDashboard", "API Dashboard"))
-                .child(link("support", "Support")),
+                .child(link("docs", "Docs", &BOOK))
+                .child(link("apiDashboard", "API Dashboard", &CHART))
+                .child(link("support", "Support", &HELP)),
         )
         .child(el().w_full().h(1.).fill(Color::srgb(LINE)))
         .child(health(s))
         .child(
             button("refresh", refresh, !s.loading)
                 .center()
-                .fill(Color::srgb(0x292929))
-                .hover(Color::srgb(0x343434))
+                .fill(Color::srgb(0x292c32))
+                .hover(Color::srgb(0x353941))
                 .child(icon(&REFRESH, 16.).color(Color::srgb(WHITE)).a11y_hidden())
                 .child(
                     text(refresh)
@@ -558,7 +580,7 @@ pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32, glass: 
     let mut panel = row()
         .key("dashboard")
         .size(width, height)
-        .fill(Color::srgb(0x191919));
+        .fill(Color::srgb(0x191b1f));
     if glass {
         panel = panel.system_material(rune::SystemMaterial::Glass);
         content = content.fill(Color::srgb(0x15171d).alpha(0.68));
@@ -587,7 +609,7 @@ mod tests {
         });
         state.dashboard = Some(serde_json::from_value(data.clone()).unwrap());
         assert_eq!(width(&state, MAIN, 800.), 184.);
-        assert_eq!(width(&state, MAIN, 1920.), 238.);
+        assert_eq!(width(&state, MAIN, 1920.), 256.);
         assert_eq!(width(&state, "instance-tab-1", 1280.), 0.);
         // Either signal may arrive first as the shell and renderer switch tabs.
         state.active = Some(("instance-tab-1".to_owned(), 0., 47.));

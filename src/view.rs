@@ -8,11 +8,19 @@ pub struct Splash {
     pub status: String,
     pub update: Value,
     logo: Option<Image>,
+    wordmark: Option<Image>,
     images: Option<ImageCache>,
 }
 
 pub fn setup(s: &mut State, waker: Waker) {
     let images = s.splash.images.insert(ImageCache::new(waker));
+    // Use the same artwork as the HTML header, including its two lines of lettering.
+    // Cache a high-resolution raster once. Rune uses mips for narrower rails.
+    s.splash.wordmark = Some(images.svg(
+        &include_bytes!("../app/assets/a0-fullDark.svg")[..],
+        236.,
+        3.,
+    ));
     s.splash.logo = Some(images.load(&include_bytes!("../shell/assets/icon.png")[..]));
 }
 
@@ -147,7 +155,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         root = root.child(dashboard::rail(
             snapshot,
-            s.splash.logo.as_ref(),
+            s.splash.wordmark.as_ref(),
             rail_width,
             h,
             cfg!(target_os = "macos")

@@ -20,7 +20,22 @@
         </button>
       </div>
     </div>
+    <div id="instanceFilters" class="dm-instance-filters" hidden>
+      <div class="dm-segmented-control" role="group" aria-label="Filter Instances">
+        <button class="dm-segmented-button is-active" type="button" data-kind="all" aria-pressed="true">All <span></span></button>
+        <button class="dm-segmented-button" type="button" data-kind="local" aria-pressed="false">Local <span></span></button>
+        <button class="dm-segmented-button" type="button" data-kind="remote" aria-pressed="false">Remote <span></span></button>
+      </div>
+      <label class="dm-instance-search">
+        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+        <input type="search" id="instanceSearch" placeholder="Search Instances" aria-label="Search Instances" autocomplete="off" spellcheck="false">
+      </label>
+    </div>
     <div id="localList" class="dm-cards-grid"></div>
+    <div id="instanceNoResults" class="dm-instance-no-results" hidden>
+      <span role="status">No matching Instances</span>
+      <button type="button" class="button">Clear filters</button>
+    </div>
   </section>
   <script type="module" src="components/docker-manager/local-testing/local-testing.js"></script>
 </body>
