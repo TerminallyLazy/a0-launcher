@@ -26,7 +26,7 @@ fn http_url(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn same_origin(instance: &Url, value: &str) -> bool {
+pub(crate) fn same_origin(instance: &Url, value: &str) -> bool {
     http_url(value).is_some_and(|url| url.origin() == instance.origin())
 }
 
@@ -145,6 +145,7 @@ pub fn create(
     url: &str,
     payload: &Value,
     emit: Emit,
+    #[cfg(target_os = "linux")] microphone: Option<&crate::linux_microphone::Microphone>,
 ) -> Result<WebView> {
     ensure!(slot.in_window(), "The Instance view is not mounted.");
     let Some(instance) = http_url(url) else {
@@ -166,7 +167,7 @@ pub fn create(
                 && v.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
         })
-        .unwrap_or(env!("CARGO_PKG_VERSION"));
+        .unwrap_or(crate::APP_VERSION);
     let tab_id = id.to_owned();
     let send: Emit = Rc::new(move |mut event| {
         event["id"] = json!(tab_id);
@@ -216,81 +217,19 @@ pub fn create(
             }
         })
         .with_initialization_script(observer);
-    #[cfg(target_os = "macos")]
-    let builder = {
-        use wry::WebViewBuilderExtDarwin;
-        builder.with_on_web_content_process_terminate_handler(move || {
-            send(json!({"type": "destroyed"}))
-        })
-    };
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
         builder.with_profile_name(id)
     };
-    let view = crate::mount_browser(builder, slot)?;
-    #[cfg(windows)]
-    watch_webview_lifetime(&view, send)?;
+    let view = crate::mount_browser(builder, slot, move || send(json!({"type":"destroyed"})))?;
     #[cfg(target_os = "linux")]
-    {
-        use gtk::prelude::WidgetExt;
-        use webkit2gtk::WebViewExt;
+    if let Some(microphone) = microphone {
         use wry::WebViewExtUnix;
-        // The GTK widget can outlive the WebKit process that hosted the page.
-        let web = view.webview();
-        let process = send.clone();
-        web.connect_web_process_terminated(move |_, _| process(json!({"type":"destroyed"})));
-        web.connect_destroy(move |_| send(json!({"type":"destroyed"})));
+        microphone.install(&view.webview(), &instance);
     }
     load(&view, &instance, payload)?;
     Ok(view)
-}
-
-#[cfg(windows)]
-fn watch_webview_lifetime(view: &WebView, send: Emit) -> Result<()> {
-    use webview2_com::{
-        Microsoft::Web::WebView2::Win32::{
-            COREWEBVIEW2_PROCESS_FAILED_KIND,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-        },
-        ProcessFailedEventHandler, WindowCloseRequestedEventHandler,
-    };
-    use wry::WebViewExtWindows;
-
-    let web = view.webview();
-    let process = send.clone();
-    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
-        // Keep a live main document through GPU, subframe and temporary
-        // responsiveness failures. An unreadable failure cannot prove liveness.
-        let ended = args.is_none_or(|args| {
-            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-            // SAFETY: WebView2 supplied these arguments on its UI thread.
-            unsafe { args.ProcessFailedKind(&mut kind) }.is_err()
-                || matches!(
-                    kind,
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-                        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                )
-        });
-        if ended {
-            process(json!({"type":"destroyed"}));
-        }
-        Ok(())
-    }));
-    // Wry destroys its child HWND on window.close(), independent of process exit.
-    let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-        send(json!({"type":"destroyed"}));
-        Ok(())
-    }));
-    // SAFETY: The UI thread owns this live WebView2. It retains both handlers
-    // until close. Neither callback retains the view or destroys it inline.
-    unsafe {
-        let mut token = 0;
-        web.add_ProcessFailed(&failed, &mut token)?;
-        web.add_WindowCloseRequested(&closed, &mut token)?;
-    }
-    Ok(())
 }
 
 pub fn command(view: &WebView, origin_url: &str, payload: &Value) -> Result<Value> {
@@ -304,6 +243,21 @@ pub fn command(view: &WebView, origin_url: &str, payload: &Value) -> Result<Valu
             };
             ensure!(instance.origin() == url.origin(), "Invalid navigation.");
             load(view, &url, payload)?;
+        }
+        Some("shortcuts") => {
+            ensure!(
+                same_origin(&instance, &view.url()?),
+                "The Instance page changed."
+            );
+            let Some(limit) = payload["limit"].as_u64().filter(|n| *n <= 9) else {
+                bail!("Invalid shortcut limit.")
+            };
+            let origin = json!(instance.origin().ascii_serialization());
+            view.evaluate_script(&format!(
+                r#"if (window === top && location.origin === {origin} && "__a0ShortcutLimit" in window) {{
+                  window.__a0ShortcutLimit = {limit};
+                }}"#
+            ))?;
         }
         Some("zoom") => {
             let level = payload["level"]

@@ -8,6 +8,7 @@ const { version: APP_VERSION } = require('../package.json');
 const { getUserDataPath } = require('./platform');
 const { resolveContent } = require('./content');
 const { createUpdater, getRelease } = require('./launcher_updater');
+const { cleanupWindowsInstaller } = require('./launcher_updater_artifacts');
 const { InstanceBrowser } = require('./instance_browser');
 const native = require('./native');
 const PACKAGED = process.env.A0_LAUNCHER_PACKAGED === '1';
@@ -32,6 +33,7 @@ const {
   resolveInstanceCredentials,
   makeTabsSnapshot,
   reorderAttachedInstanceTabs,
+  isInstanceTabVisible,
   instanceShortcutAction
 } = require('./instance_tabs');
 const {
@@ -78,7 +80,7 @@ const {
 const OPEN_UI_READY_TIMEOUT_MS = 20_000;
 const OPEN_UI_READY_INTERVAL_MS = 450;
 const HOST_BROWSER_PREPARE_TIMEOUT_MS = 75_000;
-const COMPUTER_USE_RESUME_ARG = '--a0-resume-computer-use=';
+const COMPUTER_USE_RESUME_TTL_MS = 120_000;
 const MAC_ACCESSIBILITY_SETUP_TIMEOUT_MS = 115000;
 
 // Constants
@@ -133,13 +135,23 @@ function getGithubRepo() {
   return DEFAULT_GITHUB_REPO;
 }
 
-function computerUseResumeIdentity(argv = process.argv) {
-  const raw = (Array.isArray(argv) ? argv : [])
-    .map((value) => String(value || ''))
-    .find((value) => value.startsWith(COMPUTER_USE_RESUME_ARG));
-  const identity = raw ? raw.slice(COMPUTER_USE_RESUME_ARG.length) : '';
-  const match = identity.match(/^(local|remote):([A-Za-z0-9._:-]{1,256})$/);
-  return match ? { kind: match[1], id: match[2] } : null;
+async function takeComputerUseResume() {
+  if (process.platform !== 'darwin') return null;
+  try {
+    // Rune preserves argv across relaunches. Only resume the single handoff
+    // created by the exact host Rune just replaced, never an ordinary launch.
+    const raw = await fs.readFile(RESUME_FILE, 'utf8');
+    await fs.unlink(RESUME_FILE);
+    const { hostPid, time, kind, id } = JSON.parse(raw);
+    if (!Number.isSafeInteger(hostPid) || hostPid <= 0 || String(hostPid) !== process.env.RUNE_RELAUNCH_AFTER) return null;
+    if (!Number.isSafeInteger(time)) return null;
+    const age = Date.now() - time;
+    if (age < 0 || age >= COMPUTER_USE_RESUME_TTL_MS) return null;
+    if (kind !== 'local' && kind !== 'remote') return null;
+    return typeof id === 'string' && /^[A-Za-z0-9._:-]{1,256}$/.test(id) ? { kind, id } : null;
+  } catch {
+    return null;
+  }
 }
 
 function isLocalRepoContentDir(dir) {
@@ -175,7 +187,7 @@ function resolveLocalRepoDir() {
 
 const LOCAL_REPO_DIR = resolveLocalRepoDir();
 const USING_LOCAL_CONTENT = !!LOCAL_REPO_DIR;
-let pendingComputerUseResume = computerUseResumeIdentity();
+let pendingComputerUseResume = null;
 
 const GITHUB_REPO = getGithubRepo();
 const USER_DATA_DIR = getUserDataPath();
@@ -244,6 +256,8 @@ const updater = SMOKE ? null : createUpdater({
     return resume;
   }
 });
+
+native.on('app.quitCancelled', () => { void updater?.quitCancelled(); });
 
 function publishLauncherUpdate(status) {
   launcherUpdate = { ...status, readyToContinue: !!content };
@@ -453,13 +467,23 @@ async function requestA0TagGateway(instanceKey, payload, options = {}) {
   });
 }
 
-async function transcribeA0TagMicrophone(instanceKey, signal) {
+function a0TagVoiceLease(instanceKey) {
   const initial = resolveA0TagLease(instanceKey);
   if (!initial.ready) {
     const error = new Error(initial.message);
     error.code = initial.code;
     throw error;
   }
+  if (process.platform === 'linux' && !isInstanceTabVisible(initial.tab, activeInstanceTabId, instanceTabBounds)) {
+    const error = new Error('Select the A0 Tag Instance tab or show its detached page before using the microphone.');
+    error.code = 'A0_TAG_MICROPHONE_TAB_HIDDEN';
+    throw error;
+  }
+  return initial;
+}
+
+async function transcribeA0TagMicrophone(instanceKey, signal) {
+  const initial = a0TagVoiceLease(instanceKey);
   if (process.platform === 'darwin') {
     const permission = await ensureMacMicrophonePermission(systemPreferences, { prompt: true });
     if (!permission.granted) {
@@ -483,12 +507,7 @@ async function transcribeA0TagMicrophone(instanceKey, signal) {
 }
 
 async function a0TagMicrophoneStatus(instanceKey) {
-  const initial = resolveA0TagLease(instanceKey);
-  if (!initial.ready) {
-    const error = new Error(initial.message);
-    error.code = initial.code;
-    throw error;
-  }
+  const initial = a0TagVoiceLease(instanceKey);
   const result = await getA0TagMicrophoneStatus(initial.tab.browser);
   const current = resolveA0TagLease(instanceKey);
   if (!current.ready || current.leaseToken !== initial.leaseToken) {
@@ -1046,12 +1065,21 @@ function applyActiveInstanceTabBounds() {
   const tab = instanceTabs.get(activeInstanceTabId);
   const bounds = tab && !tab.detached && !(tab.loading && !tab.canReload) ? instanceTabBounds : null;
   native.post('instance.layout', { id: tab?.id || '', bounds });
+
+  // Launcher occupies position 1. Detached tabs have no ordinal, and a
+  // hidden Instance must leave keys to the foreground document.
+  const attached = Array.from(instanceTabs.values()).filter(item => !item.detached);
+  const limit = Math.min(9, attached.length + 1);
+  for (const item of attached) {
+    if (item.canReload) item.browser.setShortcutLimit(item === tab && bounds ? limit : 0);
+  }
 }
 
 function applyDetachedInstanceBounds(tab) {
-  if (tab.detached) native.post('instance.visibility', {
-    id: tab.id, visible: tab.detachedContentVisible !== false && !(tab.loading && !tab.canReload)
-  });
+  if (!tab.detached) return;
+  const visible = tab.detachedContentVisible !== false && !(tab.loading && !tab.canReload);
+  native.post('instance.visibility', { id: tab.id, visible });
+  if (tab.canReload) tab.browser.setShortcutLimit(visible ? 1 : 0);
 }
 
 function destroyInstanceTab(tab, reason = 'destroyed') {
@@ -2146,8 +2174,10 @@ async function openA0CliTerminal(host, ownerWindow, options = {}) {
 
 function getDockerDesktopInstallerConfig() {
   if (process.platform === 'win32') {
+    const nativeArch = process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || '';
+    const arch = process.arch === 'arm64' || /^arm64$/i.test(nativeArch) ? 'arm64' : 'amd64';
     return {
-      url: 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe',
+      url: 'https://desktop.docker.com/win/main/' + arch + '/Docker%20Desktop%20Installer.exe',
       fileName: 'Docker-Desktop-Installer.exe'
     };
   }
@@ -3071,8 +3101,15 @@ native.handle('docker-manager:hostGatewayCommand', async (_event, body) => {
       }
       const identity = hostAccessIdentity(tab);
       if (!identity) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance identity is unavailable.');
-      const resumeArg = `${COMPUTER_USE_RESUME_ARG}${identity.kind}:${identity.id}`;
-      await fs.writeFile(RESUME_FILE, JSON.stringify({ resumeArg, time: Date.now() }), { mode: 0o600 });
+      if (projectDirty) {
+        throw createTabTargetError('UNSAVED_CHANGES', 'Save your Docker project changes in Advanced before restarting Launcher.');
+      }
+      const hostPid = process.ppid;
+      if (!Number.isSafeInteger(hostPid) || hostPid <= 0) {
+        throw createTabTargetError('RESTART_UNAVAILABLE', 'Launcher could not prepare to restart.');
+      }
+      // Keep the dirty check, small handoff and restart request in one turn.
+      fsSync.writeFileSync(RESUME_FILE, JSON.stringify({ ...identity, hostPid, time: Date.now() }), { mode: 0o600 });
       native.post('app.restart');
       return { accepted: true, restarting: true };
     }
@@ -4045,14 +4082,9 @@ function initTag() {
 
 async function start() {
   if (!SMOKE) {
-    try {
-      const { time, resumeArg } = JSON.parse(await fs.readFile(RESUME_FILE, 'utf8'));
-      await fs.unlink(RESUME_FILE);
-      if (Date.now() >= time && Date.now() - time < 120000) {
-        pendingComputerUseResume = computerUseResumeIdentity([resumeArg]);
-      }
-    } catch { /* Ordinary launch. */ }
+    pendingComputerUseResume = await takeComputerUseResume();
     initTag();
+    void cleanupWindowsInstaller({ packaged: PACKAGED, userDataPath: USER_DATA_DIR, version: APP_VERSION });
     void ensureA0CliInstalled().catch(() => console.warn('[a0-cli] Automatic maintenance failed.'));
   }
   // One bounded lookup supplies both version checks. Local development and

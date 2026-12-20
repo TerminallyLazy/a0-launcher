@@ -140,19 +140,61 @@ test('Instance key observer accepts only trusted shortcuts in the intended top f
   script.runInNewContext({ window, location });
   assert.equal(listeners.keydown, undefined);
   window.top = window;
-  script.runInNewContext({ window, location });
-  const press = (key, overrides = {}) => listeners.keydown({
-    key, code: '', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {}, ...overrides
-  });
-  press('F5', { isTrusted: false });
-  press('x', { metaKey: true });
-  press('2', { ctrlKey: true });
-  press('2', { metaKey: true });
-  press('Tab', { ctrlKey: true, shiftKey: true });
-  press('F5');
-  assert.deepEqual(messages.map(message => message.key), ['2', 'Tab', 'F5']);
+  const context = vm.createContext({ window, location });
+  script.runInContext(context);
+  vm.runInContext('Object.prototype.toJSON = function () { throw Error("page saw observation"); }', context);
+  const press = (key, overrides = {}) => {
+    let prevented = false;
+    let stopped = false;
+    listeners.keydown({
+      key, code: '', isTrusted: true, preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; }, ...overrides
+    });
+    assert.equal(prevented, stopped);
+    return prevented;
+  };
+  assert.equal(press('F5'), false);
+  window.__a0ShortcutLimit = 2;
+  assert.equal(window.__a0ShortcutLimit, undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(window, '__a0ShortcutLimit').configurable, false);
+  assert.equal(press('F5', { isTrusted: false }), false);
+  assert.equal(press('x', { metaKey: true }), false);
+  assert.equal(press('2', { ctrlKey: true }), false);
+  assert.equal(press('2', { metaKey: true, isComposing: true }), false);
+  assert.equal(press('9', { metaKey: true }), false);
+  assert.equal(press('2', { metaKey: true }), true);
+  assert.equal(press('Tab', { ctrlKey: true, shiftKey: true }), true);
+  window.__a0ShortcutLimit = 1;
+  assert.equal(press('Tab', { ctrlKey: true }), false);
+  assert.equal(press('1', { metaKey: true }), false);
+  assert.equal(press('F5'), true);
+  assert.equal(press('+', { metaKey: true }), true);
+  window.__a0ShortcutLimit = 0;
+  assert.equal(press('+', { metaKey: true }), false);
+  assert.deepEqual(messages.map(message => message.key), ['2', 'Tab', 'F5', '+']);
   assert.ok(messages.every(message => message.type === 'shortcut' && message.eventKey === 'key'));
   assert.equal(window.dockerManagerAPI, undefined);
+});
+
+test('shortcut filtering updates only on eligibility changes and new documents', async t => {
+  const url = 'https://example.test/';
+  const native = transport();
+  const browser = new InstanceBrowser('tab', { kind: 'remote', instanceId: 'one', url }, null, native);
+  t.after(() => browser.close());
+  const created = once(native.events, 'request');
+  const ready = browser.open();
+  await created;
+  native.send('tab', 'loaded', { url });
+  await ready;
+  browser.setShortcutLimit(2);
+  browser.setShortcutLimit(2);
+  browser.setShortcutLimit(1);
+  native.send('tab', 'loading', { url });
+  native.send('tab', 'loaded', { url });
+  browser.setShortcutLimit(1);
+  assert.deepEqual(native.calls.slice(1).map(call => call.data), [2, 1, 1].map(limit => ({
+    id: 'tab', action: 'shortcuts', limit
+  })));
 });
 
 test('a stalled sign-in times out and a later reload failure does not leave the tab loading', async t => {

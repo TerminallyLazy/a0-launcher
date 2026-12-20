@@ -18,6 +18,52 @@ struct Download {
     sha256: String,
 }
 
+// The NSIS installer checks the native machine even when the current app
+// is running under x64 emulation. Resolve that same CPU for selection and
+// again at the privileged path check.
+#[cfg(windows)]
+fn update_arch() -> Result<&'static str> {
+    use windows_sys::Win32::System::{
+        SystemInformation::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64},
+        Threading::{GetCurrentProcess, IsWow64Process2},
+    };
+    let (mut process, mut host) = (0, 0);
+    // SAFETY: the pseudo-handle is valid for the current process and both
+    // machine outputs point to distinct, initialized u16s on this stack.
+    ensure!(unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut host) } != 0);
+    match host {
+        IMAGE_FILE_MACHINE_AMD64 => Ok("x64"),
+        IMAGE_FILE_MACHINE_ARM64 => Ok("arm64"),
+        _ => anyhow::bail!("Unsupported Windows architecture"),
+    }
+}
+
+#[cfg(not(windows))]
+fn update_arch() -> Result<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x64"),
+        "aarch64" => Ok("arm64"),
+        _ => anyhow::bail!("Unsupported architecture"),
+    }
+}
+
+fn retry_dir(path: &Path) -> bool {
+    let Some(id) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("retry-"))
+    else {
+        return false;
+    };
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            14 => c == b'4',
+            19 => matches!(c, b'8' | b'9' | b'a' | b'b'),
+            _ => c.is_ascii_hexdigit() && !c.is_ascii_uppercase(),
+        })
+}
+
 impl Download {
     fn validate_path(&self, profile: &Path) -> Result<()> {
         let numbers: Vec<u64> = self
@@ -34,11 +80,7 @@ impl Download {
         } else {
             self.version.clone()
         };
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            _ => anyhow::bail!("Unsupported architecture"),
-        };
+        let arch = update_arch()?;
         let artifact = match self.mode.as_str() {
             "macos-zip" => format!("macos-{arch}-update.zip"),
             "macos-dmg" => format!("macos-{arch}.dmg"),
@@ -57,7 +99,18 @@ impl Download {
             profile.join("launcher-updates")
         };
         ensure!(dir.symlink_metadata()?.is_dir());
-        ensure!(self.path == dir.join(format!("a0-launcher-{version}-{artifact}")));
+        let parent = self.path.parent().context("Missing update directory")?;
+        if parent != dir {
+            // Never clobber an existing AppImage, which may still be running.
+            // A colliding download may use exactly one private retry directory.
+            ensure!(matches!(
+                self.mode.as_str(),
+                "linux-manual" | "linux-appimage"
+            ));
+            ensure!(parent.parent() == Some(&dir) && retry_dir(parent));
+            ensure!(parent.symlink_metadata()?.is_dir());
+        }
+        ensure!(self.path == parent.join(format!("a0-launcher-{version}-{artifact}")));
         Ok(())
     }
 
@@ -86,7 +139,9 @@ impl Download {
 pub fn handle(action: &str, payload: &Value) -> Result<Value, String> {
     let run = || -> Result<Value> {
         match action {
-            "updateCapabilities" => Ok(json!({ "mode": platform::mode()? })),
+            "updateCapabilities" => {
+                Ok(json!({ "mode": platform::mode()?, "arch": update_arch()? }))
+            }
             "applyUpdate" => {
                 let download: Download = serde_json::from_value(payload.clone())?;
                 ensure!(download.mode == platform::mode()?);
@@ -162,7 +217,7 @@ mod platform {
         let dir = crate::paths::user_data_dir()?
             .join("launcher-updates")
             .join("rune");
-        let mut config = UpdaterConfig::new(APP, env!("CARGO_PKG_VERSION")).with_updates_dir(&dir);
+        let mut config = UpdaterConfig::new(APP, crate::APP_VERSION).with_updates_dir(&dir);
         config.app_slug = "a0-launcher".into();
         config.bundle_id = BUNDLE_ID.into();
         config.trust.mac_team = MacTeamPolicy::TeamId(team);
@@ -214,7 +269,8 @@ mod platform {
 mod platform {
     use super::*;
     use rune_update::{
-        linux::{appimage, detect, env},
+        config::UpdaterConfig,
+        linux::{LinuxUpdateConfig, appimage, detect, env},
         tx::BundleTx,
     };
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -256,10 +312,23 @@ mod platform {
         }
 
         let (image, appdir) = running_image().context("AppImage cannot be updated")?;
+        replace(download, &image, &appdir, |command| {
+            command.spawn()?;
+            Ok(())
+        })?;
+        Ok("quit")
+    }
+
+    fn replace(
+        download: &Download,
+        image: &Path,
+        appdir: &Path,
+        relaunch: impl FnOnce(&mut Command) -> Result<()>,
+    ) -> Result<()> {
         let parent = image.parent().context("Missing AppImage directory")?;
-        let mut tx = BundleTx::new(&image);
+        let mut tx = BundleTx::new(image);
         tx.acquire_lock(false)?;
-        let parent_id = appimage::check_writable(&image).map_err(anyhow::Error::msg)?;
+        let parent_id = appimage::check_writable(image).map_err(anyhow::Error::msg)?;
         let old = image.symlink_metadata()?;
         let stage = tempfile::tempdir_in(parent)?;
         let next = stage.path().join("Launcher.AppImage");
@@ -268,24 +337,43 @@ mod platform {
         fs::set_permissions(&next, fs::Permissions::from_mode(mode))?;
         File::open(&next)?.sync_all()?;
         download.verify(&next)?;
-        ensure!(appimage::check_writable(&image).map_err(anyhow::Error::msg)? == parent_id);
+        // Let Rune verify that the staged executable actually starts, and
+        // that it identifies itself as this release, before swapping files.
+        let mut config = UpdaterConfig::new(crate::TITLE, crate::APP_VERSION);
+        config.app_slug = env!("CARGO_PKG_NAME").into();
+        config.prewarm = false;
+        let extracted = appimage::verify_version(
+            &next,
+            stage.path(),
+            &LinuxUpdateConfig::from_updater(&config),
+            &download.version,
+            false,
+        )
+        .map_err(anyhow::Error::msg)?;
+        download.verify(&next)?;
+        ensure!(appimage::check_writable(image).map_err(anyhow::Error::msg)? == parent_id);
         let current = image.symlink_metadata()?;
         ensure!(old.dev() == current.dev() && old.ino() == current.ino());
         tx.swap(&next)?;
 
         let launch = || -> Result<()> {
-            download.verify(&image)?;
-            appimage::validate_appimage_header(&image).map_err(anyhow::Error::msg)?;
-            let mut command = Command::new(&image);
-            env::apply_scrubbed_env(&mut command, Some(&appdir), None);
+            download.verify(image)?;
+            appimage::validate_appimage_header(image).map_err(anyhow::Error::msg)?;
+            let mut command = Command::new(image);
+            env::apply_scrubbed_env(&mut command, Some(appdir), None);
+            crate::desktop::restore_session_backends(&mut command);
+            if extracted {
+                command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+            } else {
+                command.env_remove("APPIMAGE_EXTRACT_AND_RUN");
+            }
             command
                 .current_dir(parent)
                 .env("RUNE_RELAUNCH_AFTER", std::process::id().to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            Ok(())
+                .stderr(Stdio::null());
+            relaunch(&mut command)
         };
         if let Err(error) = launch() {
             if tx.rollback().is_err() {
@@ -294,15 +382,80 @@ mod platform {
             return Err(error);
         }
         tx.mark_verified()?;
-        tx.commit()?;
+        // The replacement is already waiting on our PID. A failure to
+        // unlink the old backup must not leave two launchers running.
+        if tx.commit().is_err() {
+            let _ = stage.keep();
+            eprintln!("[launcher] AppImage updated, previous copy retained.");
+        }
         // The current AppImage may be the staged file, including via a
         // symlinked parent. Never unlink our newly installed executable.
         if let (Ok(live), Ok(staged)) = (image.metadata(), download.path.metadata())
             && (live.dev(), live.ino()) != (staged.dev(), staged.ino())
+            && fs::remove_file(&download.path).is_ok()
+            && let Some(dir) = download.path.parent()
+            && retry_dir(dir)
         {
-            let _ = fs::remove_file(&download.path);
+            let _ = fs::remove_dir(dir);
         }
-        Ok("quit")
+        Ok(())
+    }
+
+    // The fork's native package job invokes this explicitly after bundling.
+    // Only copies in a private directory are swapped, executed or removed.
+    #[test]
+    #[ignore = "requires a freshly built native AppImage and Rune receipt"]
+    fn packaged_appimage_upgrade() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dist/desktop/linux")
+            .join(update_arch()?);
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(root.join("a0-launcher.bundle.json"))?)?;
+        let artifact = receipt["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["format"] == "appimage")
+            .unwrap();
+        let source = Path::new(artifact["path"].as_str().unwrap());
+        ensure!(source.parent() == Some(&root) && source.symlink_metadata()?.is_file());
+        let dir = tempfile::tempdir()?;
+        let image = dir.path().join("a0-launcher-test.AppImage");
+        let appdir = dir.path().join("old-appdir");
+        fs::create_dir(&appdir)?;
+        fs::write(&image, b"previous installation")?;
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o700))?;
+        let download = Download {
+            mode: "linux-appimage".into(),
+            version: receipt["version"].as_str().unwrap().into(),
+            path: dir.path().join("verified-download.AppImage"),
+            size: artifact["bytes"].as_u64().unwrap(),
+            sha256: artifact["sha256"].as_str().unwrap().into(),
+        };
+        fs::copy(source, &download.path)?;
+        let mut swapped = false;
+        let failed = replace(&download, &image, &appdir, |_| {
+            swapped = true;
+            anyhow::bail!("Simulated relaunch failure")
+        });
+        assert!(
+            swapped && failed.is_err(),
+            "Expected failure after swap, got {failed:?}"
+        );
+        assert_eq!(fs::read(&image)?, b"previous installation");
+        download.verify(&download.path)?;
+        replace(&download, &image, &appdir, |command| {
+            let result = command.arg("--version").stdout(Stdio::piped()).output()?;
+            ensure!(result.status.success());
+            ensure!(
+                String::from_utf8(result.stdout)?.trim()
+                    == format!("a0-launcher {} (stable)", download.version)
+            );
+            Ok(())
+        })?;
+        download.verify(&image)?;
+        assert!(!download.path.exists());
+        Ok(())
     }
 }
 
@@ -315,11 +468,7 @@ mod tests {
         let profile = tempfile::tempdir()?;
         let root = profile.path().join("launcher-updates");
         fs::create_dir(&root)?;
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
+        let arch = update_arch()?;
         let mut artifact = Download {
             version: "1.11.0".into(),
             mode: "macos-zip".into(),
@@ -332,6 +481,16 @@ mod tests {
         artifact.verify(&artifact.path)?;
         fs::write(&artifact.path, b"abd")?;
         assert!(artifact.verify(&artifact.path).is_err());
+        let retry = root.join("retry-9ad24e67-278c-4115-8d76-924e37ea7fb0");
+        fs::create_dir(&retry)?;
+        artifact.path = retry.join(artifact.path.file_name().unwrap());
+        assert!(artifact.validate_path(profile.path()).is_err());
+        artifact.mode = "linux-appimage".into();
+        let image = format!("a0-launcher-1.11-linux-{arch}.AppImage");
+        artifact.path = retry.join(&image);
+        artifact.validate_path(profile.path())?;
+        artifact.path = retry.join("..").join(&image);
+        assert!(artifact.validate_path(profile.path()).is_err());
         artifact.path = profile.path().join("outside.zip");
         assert!(artifact.validate_path(profile.path()).is_err());
         Ok(())

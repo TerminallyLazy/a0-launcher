@@ -520,6 +520,61 @@ function workerFixture(manager, gateway) {
   return { handlers, worker, tabs: vm.runInContext('instanceTabs', worker) };
 }
 
+test('Docker Desktop setup uses the native Windows CPU, including an emulated worker', () => {
+  const { worker } = workerFixture({}, {});
+  const { process: host } = worker;
+  host.platform = 'win32';
+  const installer = () => new URL(worker.getDockerDesktopInstallerConfig().url).pathname;
+  host.arch = 'x64';
+  assert.match(installer(), /^\/win\/main\/amd64\//);
+  host.env.PROCESSOR_ARCHITEW6432 = 'ARM64';
+  assert.match(installer(), /^\/win\/main\/arm64\//);
+  delete host.env.PROCESSOR_ARCHITEW6432;
+  host.arch = 'arm64';
+  assert.match(installer(), /^\/win\/main\/arm64\//);
+});
+
+test('shortcut eligibility follows the active view, detachment, and modal visibility', async () => {
+  const { worker, handlers, tabs } = workerFixture({}, {});
+  const limits = new Map();
+  for (const id of ['one', 'two']) {
+    tabs.set(id, {
+      id, canReload: true,
+      browser: { setShortcutLimit: limit => limits.set(id, limit) }
+    });
+  }
+  worker.setActiveInstanceTab('one');
+  assert.deepEqual([...limits.values()], [0, 0]);
+  const setBounds = handlers.get('docker-manager:setInstanceTabBounds');
+  await setBounds({}, { x: 0, y: 47, width: 640, height: 480 });
+  assert.deepEqual([...limits.values()], [3, 0]);
+  await worker.detachInstanceTab('two');
+  assert.deepEqual([...limits.values()], [2, 1]);
+  await setBounds({}, {});
+  assert.deepEqual([...limits.values()], [0, 1]);
+  await handlers.get('docker-manager:setDetachedInstanceContentVisible')({ surface: 'two' }, { id: 'two', visible: false });
+  assert.deepEqual([...limits.values()], [0, 0]);
+  await worker.reattachInstanceTab('two');
+  await setBounds({}, { x: 0, y: 47, width: 640, height: 480 });
+  assert.deepEqual([...limits.values()], [0, 3]);
+  worker.selectInstanceHome();
+  assert.deepEqual([...limits.values()], [0, 0]);
+});
+
+test('Linux A0 Tag gives the user a way to show the leased page before asking for its microphone', async () => {
+  const { worker } = workerFixture({}, {});
+  worker.process.platform = 'linux';
+  const tab = { id: 'voice', browser: { isDestroyed: () => false } };
+  worker.resolveA0TagLease = () => ({ ready: true, tab });
+  const hidden = { code: 'A0_TAG_MICROPHONE_TAB_HIDDEN' };
+  await assert.rejects(worker.a0TagMicrophoneStatus('voice'), hidden);
+  await assert.rejects(worker.transcribeA0TagMicrophone('voice'), hidden);
+  tab.detached = true;
+  assert.equal(worker.a0TagVoiceLease('voice').tab, tab);
+  tab.detachedContentVisible = false;
+  assert.throws(() => worker.a0TagVoiceLease('voice'), hidden);
+});
+
 test('remote URL edits close attached and detached surfaces and their gateway leases after saving', async () => {
   let remote = { id: 'remote-1', name: 'Test', url: 'https://old.example.com/' };
   const closed = [];

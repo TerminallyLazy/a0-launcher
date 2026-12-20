@@ -72,20 +72,27 @@ fn picker_options(p: &Value) -> FileDialogOptions {
     options
 }
 
+fn picker_result(result: rune::FileDialogFilesResult) -> Result<Value, String> {
+    let paths = result
+        .map_err(|_| "The system file chooser could not open.")?
+        .unwrap_or_default();
+    // The desktop portal can return arbitrary Unix filename bytes. The worker
+    // needs the exact path, and JSON cannot carry an invalid Unicode string.
+    let names: Vec<&str> = paths
+        .iter()
+        .map(|path| path.to_str())
+        .collect::<Option<_>>()
+        .ok_or("Choose a file or folder with a Unicode name.")?;
+    Ok(json!({"canceled":names.is_empty(), "filePath":names.first(), "filePaths":names}))
+}
+
 pub fn choose(tx: &mut Tx, pipe: Pipe, id: Option<u64>, payload: &Value) {
     let options = picker_options(payload);
     let properties = payload["properties"]
         .as_array()
         .map(|v| v.as_slice())
         .unwrap_or_default();
-    let done =
-        move |paths: rune::FileDialogFilesResult| {
-            let result = paths.map(|paths| {
-            let paths = paths.unwrap_or_default();
-            json!({"canceled":paths.is_empty(), "filePath":paths.first(), "filePaths":paths})
-        }).map_err(|_| "The system file chooser could not open.".to_string());
-            pipe.reply(id, result);
-        };
+    let done = move |paths| pipe.reply(id, picker_result(paths));
     if properties.iter().any(|v| v == "multiSelections") {
         tx.open_files(options, move |_: &mut State, paths, _| done(paths));
     } else {
@@ -159,6 +166,28 @@ pub fn shortcut(s: &mut State, enabled: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_preserves_unicode_paths_and_cancellation() {
+        let paths = vec![PathBuf::from("résumé.txt"), PathBuf::from("猫.png")];
+        assert_eq!(
+            picker_result(Ok(Some(paths))).unwrap(),
+            json!({"canceled":false, "filePath":"résumé.txt", "filePaths":["résumé.txt","猫.png"]})
+        );
+        assert_eq!(
+            picker_result(Ok(None)).unwrap(),
+            json!({"canceled":true, "filePath":null, "filePaths":[]})
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn picker_rejects_an_unrepresentable_path_without_altering_the_selection() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = std::ffi::OsString::from_vec(b"/tmp/\xff".to_vec());
+        let paths = vec![PathBuf::from("ok.txt"), PathBuf::from(invalid)];
+        assert!(picker_result(Ok(Some(paths))).is_err());
+    }
 
     #[test]
     fn save_dialog_separates_suggested_name_from_directory() {

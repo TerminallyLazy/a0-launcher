@@ -295,14 +295,18 @@ function instanceTabShortcutTarget(input, tabs, activeTabId, platform = process.
   return ids[Number(digit) - 1] ?? null;
 }
 
+function isInstanceTabVisible(tab, activeTabId, bounds) {
+  return !!tab && !tab.browser.isDestroyed() && !(tab.loading && !tab.canReload) &&
+    (tab.detached ? tab.detachedContentVisible !== false : tab.id === activeTabId && !!bounds);
+}
+
 // Native windows, detached headers and the embedded Instance can all
 // produce key events. Resolve the sender to its currently visible tab before
 // dispatch. Hidden pages must never redirect another window's input.
 function instanceShortcutAction(surface, input, tabs, activeTabId, bounds, platform = process.platform) {
   const main = surface === 'main';
   const tab = tabs.get(main ? activeTabId : surface);
-  const visible = tab && !tab.browser.isDestroyed() && !(tab.loading && !tab.canReload) &&
-    (tab.detached ? !main && tab.detachedContentVisible !== false : tab.id === activeTabId && !!bounds);
+  const visible = isInstanceTabVisible(tab, activeTabId, bounds) && !(main && tab.detached);
   if (visible) {
     const delta = instanceTabZoomDelta(input, platform);
     if (delta !== null) return { type: 'zoom', tab, delta };
@@ -336,5 +340,6 @@ module.exports = {
   isInstanceTabReloadShortcut,
   instanceTabZoomDelta,
   instanceTabShortcutTarget,
+  isInstanceTabVisible,
   instanceShortcutAction
 };

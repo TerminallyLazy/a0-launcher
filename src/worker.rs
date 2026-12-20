@@ -17,8 +17,46 @@ use std::{
 
 pub const MAX_FRAME: u64 = 64 * 1024 * 1024;
 
+// Prepare the desktop environment before adding command-specific variables.
+// Rune's AppImage scrub replaces the entire environment on the command.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_linux_environment(cmd: &mut Command) {
+    use rune_update::linux::env::{apply_scrubbed_env, exe_is_inside_appdir};
+
+    if let Some(appdir) = env::var_os("APPDIR").map(PathBuf::from)
+        && let Ok(exe) = env::current_exe()
+        && exe_is_inside_appdir(&exe, Some(&appdir))
+    {
+        apply_scrubbed_env(cmd, Some(&appdir), None);
+        // The Rune updater sets this for a relaunch. Desktop programs should
+        // keep any user preference instead.
+        match env::var_os("APPIMAGELAUNCHER_DISABLE") {
+            Some(value) => cmd.env("APPIMAGELAUNCHER_DISABLE", value),
+            None => cmd.env_remove("APPIMAGELAUNCHER_DISABLE"),
+        };
+        cmd.env_remove("APPIMAGE_EXTRACT_AND_RUN");
+    }
+    crate::desktop::restore_session_backends(cmd);
+}
+
+// Node exposes arguments and environment variables as strings. Replacement
+// characters could silently select another profile, script or executable.
+fn worker_path(path: &Path) -> bool {
+    path.is_absolute() && path.to_str().is_some_and(|s| !s.contains('\0'))
+}
+
+fn set_downloads(cmd: &mut Command, downloads: Option<PathBuf>) {
+    if let Some(dir) = downloads.filter(|p| worker_path(p)) {
+        cmd.env("A0_LAUNCHER_DOWNLOADS", dir);
+    } else {
+        // Use the service's default instead of inheriting a stale override.
+        cmd.env_remove("A0_LAUNCHER_DOWNLOADS");
+    }
+}
+
 pub struct Resources {
     pub root: PathBuf,
+    executable: PathBuf,
     node: PathBuf,
     pub packaged: bool,
     pub data: PathBuf,
@@ -59,9 +97,20 @@ impl Resources {
         } else {
             paths::user_data_dir()?
         };
+        for (kind, path) in [
+            ("profile", data.as_path()),
+            ("temporary directory", scratch.path()),
+            ("resources", root.as_path()),
+            ("executable", exe.as_path()),
+        ] {
+            if !worker_path(path) {
+                bail!("The Launcher {kind} path must be absolute and use a Unicode name.");
+            }
+        }
         fs::create_dir_all(&data)?;
         Ok(Self {
             root,
+            executable: exe,
             node,
             packaged,
             data,
@@ -70,8 +119,10 @@ impl Resources {
         })
     }
 
-    fn command(&self) -> Result<Command> {
+    fn command(&self) -> Command {
         let mut cmd = Command::new(&self.node);
+        #[cfg(target_os = "linux")]
+        prepare_linux_environment(&mut cmd);
         cmd.arg(self.root.join("shell/main.js"))
             .args(
                 env::args_os()
@@ -80,7 +131,7 @@ impl Resources {
             )
             .env("A0_LAUNCHER_DATA_DIR", &self.data)
             .env("A0_LAUNCHER_SCRATCH_DIR", self.scratch.path())
-            .env("A0_LAUNCHER_EXECUTABLE", env::current_exe()?)
+            .env("A0_LAUNCHER_EXECUTABLE", &self.executable)
             .env(
                 "A0_LAUNCHER_PACKAGED",
                 if self.packaged { "1" } else { "0" },
@@ -91,9 +142,7 @@ impl Resources {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if let Some(downloads) = dirs::download_dir() {
-            cmd.env("A0_LAUNCHER_DOWNLOADS", downloads);
-        }
+        set_downloads(&mut cmd, dirs::download_dir());
         if self.smoke {
             cmd.env("A0_LAUNCHER_LOCAL_REPO", &self.root)
                 .env_remove("A0_CLI_PATH")
@@ -104,9 +153,7 @@ impl Resources {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        #[cfg(target_os = "linux")]
-        crate::desktop::restore_session_backends(&mut cmd);
-        Ok(cmd)
+        cmd
     }
 }
 
@@ -140,7 +187,7 @@ pub struct Worker {
 impl Worker {
     pub fn launch(resources: &Resources, app: AppHandle<State>) -> Result<Self> {
         let mut child = resources
-            .command()?
+            .command()
             .spawn()
             .context("Could not start the Launcher service")?;
         let mut input = child.stdin.take().context("Missing service input")?;
@@ -189,7 +236,7 @@ impl Worker {
                             | "microphoneStatus"
                             | "requestMicrophone"
                             | "updateCapabilities"
-                            | "applyUpdate"
+                            | "openPath"
                     )
                 {
                     let pipe = outbound.clone();
@@ -203,9 +250,8 @@ impl Worker {
                             "credentialRead" | "credentialWrite" | "credentialDelete" => {
                                 credentials::handle(action, payload)
                             }
-                            "updateCapabilities" | "applyUpdate" => {
-                                crate::updater::handle(action, payload)
-                            }
+                            "openPath" => crate::open_path::handle(payload),
+                            "updateCapabilities" => crate::updater::handle(action, payload),
                             _ => crate::permissions::handle(action, payload),
                         };
                         pipe.reply(message["id"].as_u64(), result);
@@ -256,5 +302,57 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // Covers forced window teardown when an OS session skips quit callbacks.
         self.pipe.send(json!({"type":"shutdown"}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_paths_round_trip_through_the_worker_command() {
+        let resources = Resources::locate(true).unwrap();
+        let command = resources.command();
+        assert_eq!(
+            command.get_args().next(),
+            Some(resources.root.join("shell/main.js").as_os_str())
+        );
+        for (key, path) in [
+            ("A0_LAUNCHER_DATA_DIR", resources.data.as_path()),
+            ("A0_LAUNCHER_SCRATCH_DIR", resources.scratch.path()),
+            ("A0_LAUNCHER_EXECUTABLE", resources.executable.as_path()),
+            ("A0_LAUNCHER_LOCAL_REPO", resources.root.as_path()),
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value == Some(path.as_os_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn optional_downloads_require_an_exact_path() {
+        let mut command = Command::new("node");
+        let valid = env::temp_dir().join("Téléchargements");
+        set_downloads(&mut command, Some(valid.clone()));
+        let key = "A0_LAUNCHER_DOWNLOADS";
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == key && value == Some(valid.as_os_str()))
+        );
+        set_downloads(&mut command, Some(PathBuf::from("relative")));
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_none())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let invalid = std::ffi::OsString::from_vec(b"/tmp/\xff".to_vec());
+            assert!(!worker_path(Path::new(&invalid)));
+        }
     }
 }

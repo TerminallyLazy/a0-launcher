@@ -102,6 +102,11 @@ fn dispatch(req: Request<String>, url: &str, surface: &str, token: &str, pipe: &
     pipe.send(json!({"type":"invoke", "surface":surface, "id":call.id, "action":call.action, "payload":call.payload}));
 }
 
+pub enum DocumentEvent {
+    Ready,
+    Terminated,
+}
+
 pub fn create(
     builder: WebViewBuilder<'_>,
     slot: &NativeView,
@@ -109,7 +114,7 @@ pub fn create(
     root: &Path,
     pipe: Pipe,
     smoke: bool,
-    ready: impl Fn() + 'static,
+    notify: impl Fn(DocumentEvent) + Clone + 'static,
 ) -> Result<WebView> {
     let root = root.canonicalize()?;
     let overlay = surface.starts_with("tag-");
@@ -120,11 +125,10 @@ pub fn create(
     } else {
         format!("{HEADER}?tabId={surface}")
     };
-    let url = format!("a0app://content{path}");
     let document = if cfg!(windows) {
         format!("http://a0app.content{path}")
     } else {
-        url.clone()
+        format!("a0app://content{path}")
     };
     let expected = document.clone();
     // System webviews may otherwise reload a privileged document on F5 or
@@ -135,7 +139,6 @@ pub fn create(
     let nav = pipe.clone();
     let external = pipe.clone();
     let mut builder = builder
-        .with_url(&url)
         .with_incognito(true)
         .with_focused(!overlay)
         .with_background_color((19, 19, 19, 255))
@@ -166,12 +169,13 @@ pub fn create(
             wry::NewWindowResponse::Deny
         });
     let page = document.clone();
+    let ready = notify.clone();
     builder = builder.with_on_page_load_handler(move |event, url| {
         if matches!(event, wry::PageLoadEvent::Finished)
             && url.split('#').next() == Some(page.as_str())
+            && !finished.replace(true)
         {
-            finished.set(true);
-            ready();
+            ready(DocumentEvent::Ready);
         }
     });
     if !overlay {
@@ -184,6 +188,7 @@ pub fn create(
             "arch":match std::env::consts::ARCH {"aarch64"=>"arm64","x86_64"=>"x64",v=>v},
         });
         let surface = surface.to_owned();
+        let document = document.clone();
         let bootstrap = format!("{}({config});", include_str!("../shell/preload.js"));
         if smoke {
             builder = builder.with_initialization_script(include_str!("../scripts/smoke-view.js"));
@@ -192,7 +197,10 @@ pub fn create(
             .with_initialization_script(&bootstrap)
             .with_ipc_handler(move |req| dispatch(req, &document, &surface, &token, &pipe));
     }
-    let view = crate::mount_browser(builder, slot)?;
+    let view = crate::mount_browser(builder, slot, move || notify(DocumentEvent::Terminated))?;
+    // Register process monitors before navigating. WebView2's load_url
+    // expects the mapped virtual URL, which is also our exact IPC origin.
+    view.load_url(&document)?;
     slot.set_occupied(true);
     Ok(view)
 }

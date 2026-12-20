@@ -4,6 +4,9 @@ mod content;
 mod credentials;
 mod desktop;
 mod instance;
+#[cfg(target_os = "linux")]
+mod linux_microphone;
+mod open_path;
 mod paths;
 mod permissions;
 mod updater;
@@ -31,6 +34,11 @@ use wry::{WebContext, WebView, WebViewBuilder};
 
 const APP_ID: &str = "ai.agent0.launcher";
 const TITLE: &str = "Agent Zero Launcher";
+// The packaging command can select a release independently of Cargo.toml.
+const APP_VERSION: &str = match option_env!("A0_LAUNCHER_APP_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const MAIN: &str = "main";
 
 // WebView2 needs a writable user data folder even for InPrivate profiles.
@@ -42,7 +50,16 @@ fn browser_builder(context: &mut Option<WebContext>) -> WebViewBuilder<'_> {
     }
 }
 
-fn mount_browser(builder: WebViewBuilder<'_>, slot: &NativeView) -> Result<WebView> {
+fn mount_browser(
+    builder: WebViewBuilder<'_>,
+    slot: &NativeView,
+    terminated: impl Fn() + Clone + 'static,
+) -> Result<WebView> {
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtDarwin;
+        builder.with_on_web_content_process_terminate_handler(terminated)
+    };
     #[cfg(target_os = "macos")]
     let web = builder.build_as_child(slot)?;
     // Rune already supplies a dedicated child HWND. The normal WebView2
@@ -66,7 +83,67 @@ fn mount_browser(builder: WebViewBuilder<'_>, slot: &NativeView) -> Result<WebVi
         let xlib = unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xlib(xid)) };
         builder.build_as_child(&xlib)?
     };
+    #[cfg(windows)]
+    watch_webview_lifetime(&web, terminated)?;
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+        // The GTK widget can outlive the WebKit process that hosted the page.
+        let widget = web.webview();
+        let process = terminated.clone();
+        widget.connect_web_process_terminated(move |_, _| process());
+        widget.connect_destroy(move |_| terminated());
+    }
     Ok(web)
+}
+
+#[cfg(windows)]
+fn watch_webview_lifetime(view: &WebView, terminated: impl Fn() + Clone + 'static) -> Result<()> {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        },
+        ProcessFailedEventHandler, WindowCloseRequestedEventHandler,
+    };
+    use wry::WebViewExtWindows;
+
+    let web = view.webview();
+    let process = terminated.clone();
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        // Keep a live main document through GPU, subframe and temporary
+        // responsiveness failures. An unreadable failure cannot prove liveness.
+        let ended = args.is_none_or(|args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: WebView2 supplied these arguments on its UI thread.
+            unsafe { args.ProcessFailedKind(&mut kind) }.is_err()
+                || matches!(
+                    kind,
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                )
+        });
+        if ended {
+            process();
+        }
+        Ok(())
+    }));
+    // Wry destroys its child HWND on window.close(), independent of process exit.
+    let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        terminated();
+        Ok(())
+    }));
+    // SAFETY: The UI thread owns this live WebView2. It retains both handlers
+    // until close. Neither callback retains the view or destroys it inline.
+    unsafe {
+        let mut token = 0;
+        web.add_ProcessFailed(&failed, &mut token)?;
+        web.add_WindowCloseRequested(&closed, &mut token)?;
+    }
+    Ok(())
 }
 
 /// The Rune slot owns its native parent. Drop the child before that parent.
@@ -125,6 +202,8 @@ struct Document {
 
 struct Instance {
     surface: Surface,
+    #[cfg(target_os = "linux")]
+    microphone: linux_microphone::Microphone,
     origin: String,
     pending: Option<(u64, Value)>,
     detached: bool,
@@ -146,6 +225,7 @@ struct State {
     shortcut: Option<rune::ShortcutId>,
     closing: bool,
     project_dirty: bool,
+    applying_update: bool,
     smoke_pass: Option<Arc<AtomicBool>>,
     deadline: Option<Instant>,
 }
@@ -182,12 +262,8 @@ impl State {
             let _ = desktop::shortcut(self, false);
         }
         self.instances.clear();
-        let windows: Vec<_> = self
-            .documents
-            .keys()
-            .filter(|k| *k != MAIN)
-            .cloned()
-            .collect();
+        self.documents.remove(MAIN);
+        let windows: Vec<_> = self.documents.keys().cloned().collect();
         for key in windows {
             self.close_window(&key);
         }
@@ -200,6 +276,36 @@ impl State {
     fn invoke_startup(&self, action: &str) {
         self.pipe()
             .send(json!({"type":"invoke", "surface":"startup", "action":action, "id":1}));
+    }
+
+    fn apply_update(&mut self, id: u64, payload: Value) {
+        let pipe = self.pipe();
+        if self.applying_update
+            || self.project_dirty
+            || self.smoke_pass.is_some()
+            || self.splash.update["state"] != "installing"
+        {
+            pipe.reply(Some(id), Err("Installation is not available.".into()));
+            return;
+        }
+        // Set the quit guard on the UI thread *before* the background task
+        // can start an atomic app swap. Preparation and downloads remain
+        // cancellable. A failed handoff must leave Launcher usable.
+        self.applying_update = true;
+        let app = self.app.clone().unwrap();
+        if rune::task::spawn("Install Launcher update", move || {
+            let result = updater::handle("applyUpdate", &payload);
+            app.update(move |state, _| {
+                state.applying_update = false;
+                pipe.reply(Some(id), result);
+            });
+        })
+        .is_err()
+        {
+            self.applying_update = false;
+            self.pipe()
+                .reply(Some(id), Err("Could not start installation.".into()));
+        }
     }
 
     fn receive(&mut self, message: Value, tx: &mut Tx) -> bool {
@@ -224,6 +330,12 @@ impl State {
                 false
             }
             Some("native") => {
+                if action == "applyUpdate"
+                    && let Some(id) = id
+                {
+                    self.apply_update(id, payload.clone());
+                    return false;
+                }
                 if action == "dialog"
                     && let Some(id) = id
                 {
@@ -286,6 +398,8 @@ impl State {
             id.to_owned(),
             Instance {
                 surface: Surface::default(),
+                #[cfg(target_os = "linux")]
+                microphone: linux_microphone::Microphone::default(),
                 origin: data["url"]
                     .as_str()
                     .context("Missing Instance URL")?
@@ -407,7 +521,6 @@ impl State {
                 }
             }
             "tag.shortcut" => return desktop::shortcut(self, p["enabled"] == true),
-            "openPath" => tx.open_path(p["path"].as_str().context("Missing file")?)?,
             "openExternal" => tx.open_url(p["url"].as_str().context("Missing URL")?)?,
             "project.dirty" => {
                 self.project_dirty = p["dirty"].as_bool().context("Invalid project state")?
@@ -502,12 +615,29 @@ impl State {
         (handle.key() == window).then_some(key)
     }
 
-    fn document_ready(&mut self, key: &str, request: Option<u64>) -> bool {
+    fn document_event(&mut self, window: &str, event: content::DocumentEvent) -> bool {
+        if self.closing || self.splash.error.is_some() {
+            return false;
+        }
+        // GTK also reports destruction on an intentional drop. Resolve the
+        // exact Rune window after queuing, even if this tab detached again.
+        let key = if window == MAIN {
+            MAIN
+        } else if let Some(key) = self.document_key(window) {
+            key
+        } else {
+            return false;
+        };
         let Some(doc) = self.documents.get_mut(key) else {
             return false;
         };
-        if self.closing || doc.opening.map(|(id, _)| id) != request {
-            return false;
+        if matches!(event, content::DocumentEvent::Terminated) {
+            if key == MAIN {
+                self.fail("The Launcher interface stopped. Reopen Launcher to continue.");
+            } else if let Some(window) = self.window_ended(key) {
+                window.close();
+            }
+            return true;
         }
         if let Some((id, _)) = doc.opening.take() {
             if let Some(tab) = self.instances.get_mut(key) {
@@ -543,13 +673,21 @@ impl State {
         }
     }
 
+    fn window_ended(&mut self, key: &str) -> Option<WindowHandle> {
+        let doc = self.remove_document(key)?;
+        // A failed open rejects its request. Only an already established
+        // header owns an Instance, which must drop before its native parent.
+        if doc.opening.is_none() && !self.closing {
+            self.pipe()
+                .event("window.closed", Value::String(key.into()));
+            self.instances.remove(key);
+        }
+        doc.window
+    }
+
     fn closed(s: &mut Self, tx: &mut Tx) {
-        let Some(key) = tx.window_key().and_then(|k| s.document_key(k)) else {
-            return;
-        };
-        if s.remove_document(key).is_some_and(|d| d.opening.is_none()) && !s.closing {
-            s.pipe()
-                .event("window.closed", Value::String(key.to_string()));
+        if let Some(key) = tx.window_key().and_then(|k| s.document_key(k)) {
+            s.window_ended(key);
         }
     }
 
@@ -618,8 +756,12 @@ impl State {
                 root
             };
             let app = self.app.clone().unwrap();
-            let target = key.clone();
-            let request = doc.opening.map(|(id, _)| id);
+            let window = doc
+                .window
+                .as_ref()
+                .context("Missing Launcher window")?
+                .key()
+                .to_owned();
             let created = content::create(
                 browser_builder(&mut self.browser_context),
                 &doc.surface.slot,
@@ -627,9 +769,9 @@ impl State {
                 assets,
                 pipe.clone(),
                 resources.smoke,
-                move || {
-                    let target = target.clone();
-                    app.update_if(move |state, _| state.document_ready(&target, request));
+                move |event| {
+                    let window = window.clone();
+                    app.update_if(move |state, _| state.document_event(&window, event));
                 },
             );
             match created {
@@ -657,6 +799,8 @@ impl State {
                 &tab.origin,
                 &data,
                 send,
+                #[cfg(target_os = "linux")]
+                (!resources.smoke).then_some(&tab.microphone),
             );
             match result {
                 Ok(web) => {
@@ -673,7 +817,13 @@ impl State {
             for doc in self.documents.values_mut() {
                 doc.surface.resize()?;
             }
-            for tab in self.instances.values_mut() {
+            for (id, tab) in &mut self.instances {
+                let visible = if tab.detached {
+                    tab.visible
+                } else {
+                    self.active.as_ref().is_some_and(|(key, _, _)| key == id)
+                };
+                tab.microphone.visible(visible);
                 tab.surface.resize()?;
             }
         }
@@ -734,6 +884,16 @@ fn valid_tab(id: &str) -> bool {
 }
 
 fn main() {
+    // Rune probes the replacement AppImage without a display. Reading the
+    // version must never start the worker, load a profile or maintain the CLI.
+    #[cfg(unix)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("{} {APP_VERSION} (stable)", env!("CARGO_PKG_NAME"));
+        return;
+    }
     #[cfg(target_os = "linux")]
     desktop::init_linux();
     #[cfg(target_os = "macos")]
@@ -775,11 +935,16 @@ fn main() {
         CloseResponse::Defer
     })
     .on_quit_request_with_reason(|s, reason, tx| {
-        if s.project_dirty
-            && s.splash.error.is_none()
-            && reason != rune::QuitReason::SessionEnd
-            && !desktop::confirm_discard()
-        {
+        if reason == rune::QuitReason::SessionEnd {
+            return rune::QuitResponse::Quit;
+        }
+        if s.applying_update {
+            tx.cancel_quit();
+            return rune::QuitResponse::Defer;
+        }
+        if s.project_dirty && s.splash.error.is_none() && !desktop::confirm_discard() {
+            s.pipe()
+                .send(json!({"type":"event", "action":"app.quitCancelled"}));
             tx.cancel_quit();
             return rune::QuitResponse::Defer;
         }
@@ -798,5 +963,53 @@ fn main() {
     .run();
     if smoke && !passed.load(Ordering::Acquire) {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use content::DocumentEvent;
+
+    #[test]
+    fn retired_header_cannot_move_or_close_a_later_detach() {
+        let mut state = State::default();
+        let tab = "instance-tab-1";
+        state
+            .create_instance(1, &json!({"id":tab, "url":"https://example.test"}))
+            .unwrap();
+        state.documents.insert(
+            tab.into(),
+            Document {
+                window: Some(WindowHandle::new("instance-tab-1:3")),
+                opening: Some((3, Instant::now())),
+                ..Default::default()
+            },
+        );
+
+        let retired = "instance-tab-1:2";
+        assert!(!state.document_event(retired, DocumentEvent::Ready));
+        assert!(!state.document_event(retired, DocumentEvent::Terminated));
+        assert_eq!(state.document_key("instance-tab-1:3"), Some(tab));
+        assert!(!state.instances[tab].detached);
+        assert_eq!(state.documents[tab].opening.unwrap().0, 3);
+    }
+
+    #[test]
+    fn primary_process_exit_drops_views_and_ignores_late_events() {
+        let mut state = State::default();
+        state.documents.insert(MAIN.into(), Document::default());
+        state.documents.insert("tag-1".into(), Document::default());
+        state
+            .create_instance(
+                1,
+                &json!({"id":"instance-tab-1", "url":"https://example.test"}),
+            )
+            .unwrap();
+
+        assert!(state.document_event(MAIN, DocumentEvent::Terminated));
+        assert!(state.splash.error.is_some());
+        assert!(state.documents.is_empty() && state.instances.is_empty());
+        assert!(!state.document_event(MAIN, DocumentEvent::Ready));
     }
 }

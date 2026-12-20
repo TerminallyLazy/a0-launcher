@@ -17,12 +17,11 @@ const sha256 = createHash('sha256').update(payload).digest('hex');
 async function fixture(t, {
   packaged = true, tag = 'v1.11', mode = 'macos-zip', action = 'restart',
   source = payload, redirect = 'https://release-assets.githubusercontent.com/assets/release',
-  releaseOverrides = {}, open = true
+  releaseOverrides = {}, open = true, arch = process.arch
 } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'launcher-update-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
-  const arch = process.arch;
   const suffix = {
     'macos-zip': `macos-${arch}-update.zip`,
     'macos-dmg': `macos-${arch}.dmg`,
@@ -39,7 +38,7 @@ async function fixture(t, {
   const requests = [];
   const events = [];
   const calls = [];
-  const control = { accepted: false };
+  const control = { accepted: false, open };
   const dir = mode === 'windows-installer' ? profile + '-rune-updates' : path.join(profile, 'launcher-updates');
   const target = path.join(dir, name);
 
@@ -57,7 +56,7 @@ async function fixture(t, {
   });
   t.mock.method(native, 'request', async (name, data) => {
     calls.push(name);
-    if (name === 'updateCapabilities') return { mode };
+    if (name === 'updateCapabilities') return { mode, arch };
     if (name === 'confirmUpdate') {
       assert.equal(data.repo, repo);
       assert.equal(data.version, tag);
@@ -73,7 +72,7 @@ async function fixture(t, {
     }
     if (name === 'openPath') {
       assert.equal(data.path, action === 'show' ? dir : target);
-      return open;
+      return control.open;
     }
     throw new Error('Unexpected native action');
   });
@@ -133,6 +132,25 @@ test('debug reinstall is package-only and pins an explicitly requested older tag
   assert.equal((await updater.debugReinstall('1.9.0')).status, 'downloaded');
   assert.equal(requests[1], api + '/tags/v1.9');
   assert.deepEqual(calls, ['updateCapabilities']);
+});
+
+test('reinstall without a tag uses the running version and waits for confirmation', async t => {
+  const { updater, requests, calls } = await fixture(t, { tag: 'v1.10' });
+  assert.equal((await updater.debugReinstall()).status, 'downloaded');
+  assert.equal(requests[0], api + '/tags/v1.10');
+  assert.deepEqual(calls, ['updateCapabilities']);
+});
+
+test('a cancelled quit resumes paused gateways once after handoff', async t => {
+  const { updater, control, calls, events } = await fixture(t);
+  await updater.debugReinstall('v1.11');
+  control.accepted = true;
+  assert.equal((await updater.install()).status, 'installing');
+  await updater.quitCancelled();
+  await updater.quitCancelled();
+  assert.deepEqual(calls.slice(-2), ['app.restart', 'resume']);
+  assert.equal(events.at(-1).state, 'error');
+  assert.match(events.at(-1).message, /cancelled/);
 });
 
 test('development builds never contact the updater', async t => {
@@ -202,9 +220,24 @@ for (const action of ['reject', 'open']) {
     const { updater, control, calls } = await fixture(t, { mode: 'windows-installer', action, open: false });
     await updater.debugReinstall('v1.11');
     control.accepted = true;
-    assert.equal((await updater.install()).status, 'error');
+    const failed = await updater.install();
+    assert.equal(failed.status, action === 'open' ? 'downloaded' : 'error');
     assert.deepEqual(calls.slice(1), [
       'confirmUpdate', 'beforeInstall', 'applyUpdate', ...(action === 'open' ? ['openPath'] : []), 'resume'
     ]);
+    if (action === 'open') {
+      assert.equal(failed.blocked, true);
+      control.open = true;
+      assert.equal((await updater.install()).status, 'installing');
+      assert.deepEqual(calls.slice(-5), ['confirmUpdate', 'beforeInstall', 'applyUpdate', 'openPath', 'app.quit']);
+    }
   });
 }
+
+test('Windows installer selection uses the native machine reported by Rune', async t => {
+  const arch = process.arch === 'x64' ? 'arm64' : 'x64';
+  const { updater, url, requests } = await fixture(t, { mode: 'windows-installer', arch });
+  assert.equal((await updater.debugReinstall('v1.11')).status, 'downloaded');
+  assert.ok(url.endsWith('-windows-' + arch + '.exe'));
+  assert.ok(requests.includes(url));
+});

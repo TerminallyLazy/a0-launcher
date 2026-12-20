@@ -6,14 +6,24 @@ function observeInstance(origin, eventKey, isMac) {
   if (window !== window.top || location.origin !== origin) return;
   const post = window.ipc.postMessage.bind(window.ipc);
   const encode = JSON.stringify;
-  const notify = (type, data) => post(encode({ type, eventKey, ...data }));
+  // Never pass the observation token to a page-defined Object.prototype.toJSON.
+  const notify = (type, data) => post(encode({ __proto__: null, type, eventKey, ...data }));
+
+  // The key must be left alone synchronously if Launcher has no action.
+  // This write-only hint controls local filtering only. A page cannot read
+  // sibling state or invoke anything, and the worker rechecks each shortcut.
+  let limit = 0; // 0 hidden, 1 detached (reload/zoom only), 2..9 attached
+  Object.defineProperty(window, '__a0ShortcutLimit', {
+    set(value) { if (typeof value === 'number' && value >= 0 && value <= 9) limit = value; }
+  });
 
   window.addEventListener('keydown', event => {
-    if (!event.isTrusted || event.defaultPrevented || event.altKey) return;
+    if (!limit || !event.isTrusted || event.defaultPrevented || event.altKey || event.isComposing) return;
     const { key, code, ctrlKey: control, metaKey: meta, shiftKey: shift } = event;
     const modifier = isMac ? meta && !control : control && !meta;
-    const cycle = control && !meta && key === 'Tab';
-    const number = modifier && !shift && (/^Digit[1-9]$/.test(code) || /^[1-9]$/.test(key));
+    const cycle = limit > 1 && control && !meta && key === 'Tab';
+    const digit = /^Digit([1-9])$/.exec(code)?.[1] || key;
+    const number = limit > 1 && modifier && !shift && /^[1-9]$/.test(digit) && Number(digit) <= limit;
     const zoom = modifier && (['+', '=', '-'].includes(key) || (!shift && key === '0')
       || ['NumpadAdd', 'NumpadSubtract'].includes(code));
     if (!cycle && !number && !zoom && key !== 'F5') return;

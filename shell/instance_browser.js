@@ -103,6 +103,7 @@ class InstanceBrowser extends EventEmitter {
   #navigation = 0;
   #loginAttempted = false;
   #zoom = 0;
+  #shortcutLimit;
   #tasks = new Map();
 
   constructor(id, target, getCredentials, native = require('./native')) {
@@ -220,6 +221,8 @@ class InstanceBrowser extends EventEmitter {
         return;
       }
     }
+    // A fresh or restored document has its own shortcut observer.
+    this.#shortcutLimit = undefined;
     this.#settleLoad();
     this.emit('event', { id: this.id, type: 'loaded', url });
   }
@@ -295,6 +298,12 @@ class InstanceBrowser extends EventEmitter {
 
   reloadIgnoringCache() { this.#send('reload'); }
   focus() { this.#send('focus'); }
+
+  setShortcutLimit(limit) {
+    if (!this.#created || this.isDestroyed() || this.#shortcutLimit === limit) return;
+    this.#shortcutLimit = limit;
+    this.#send('shortcuts', { limit });
+  }
 
   zoom(delta) {
     if (!this.#created || ![0, 0.5, -0.5].includes(delta)) return;

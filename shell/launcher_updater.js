@@ -59,6 +59,7 @@ function createUpdater({ repo, version, packaged, publish, beforeInstall, canIns
   let release;
   let staged;
   let busy = false;
+  let handoff;
   let status = 'idle';
 
   function report(state, message, extra = {}) {
@@ -102,17 +103,17 @@ function createUpdater({ repo, version, packaged, publish, beforeInstall, canIns
     const tag = release.tag_name;
     const progress = fraction => report('downloading', `Downloading Launcher ${tag}…`, { progress: fraction });
     progress(0);
-    const { mode } = await native.request('updateCapabilities');
-    const asset = selectLauncherUpdateAsset(release, { repo, mode, arch: process.arch });
+    const { mode, arch } = await native.request('updateCapabilities');
+    const asset = selectLauncherUpdateAsset(release, { repo, mode, arch });
     if (!asset) return report('error', 'No verifiable download for this platform.');
-    const file = await stageDownload(asset, userDataPath, progress);
+    const file = await stageDownload({ ...asset, arch }, userDataPath, progress);
     staged = { ...asset, path: file };
     return ready();
   }
 
-  function ready() {
+  function ready(message) {
     const { button } = installPrompt(staged.mode, staged.version);
-    return report('downloaded', `Launcher ${staged.version} verified.`, { progress: 1, button });
+    return report('downloaded', message || `Launcher ${staged.version} verified.`, { progress: 1, button });
   }
 
   function unsaved() {
@@ -144,13 +145,22 @@ function createUpdater({ repo, version, packaged, publish, beforeInstall, canIns
       });
       if (action === 'open' || action === 'show') {
         const target = action === 'open' ? staged.path : path.dirname(staged.path);
-        if (await native.request('openPath', { path: target }) !== true) throw new Error('Installer did not open');
+        const opened = await native.request('openPath', { path: target }).catch(() => false);
+        if (opened !== true) {
+          const message = action === 'show' ? 'Could not show the AppImage. Try again.' : 'Could not open the installer. Try again.';
+          await resume?.();
+          return { ...ready(message), ok: false, blocked: true };
+        }
       } else if (action !== 'restart' && action !== 'quit') {
         throw new Error('Unknown installer response');
       }
+      // Keep the recovery callback until Rune accepts the quit. A late
+      // unsaved edit can still cause the user to cancel it in the host.
+      handoff = { resume };
       native.post(action === 'restart' ? 'app.restart' : 'app.quit');
       return { ok: true, status: 'installing', version };
     } catch (error) {
+      handoff = undefined;
       // Launcher stays open when native verification or the installer fails.
       await resume?.();
       throw error;
@@ -161,8 +171,19 @@ function createUpdater({ repo, version, packaged, publish, beforeInstall, canIns
     check: ({ userInitiated = false, latest } = {}) => run(() => checkRelease(userInitiated, undefined, latest)),
     download: () => run(download),
     install: () => run(install),
-    debugReinstall: value => run(async () => {
-      const tag = typeof value === 'string' && formatLauncherVersion(value);
+    async quitCancelled() {
+      if (!handoff) return;
+      const { resume } = handoff;
+      handoff = undefined;
+      try {
+        await resume?.();
+      } catch {
+        return report('error', 'Quit cancelled. Reopen Launcher to restore Host access.');
+      }
+      return report('error', 'Quit cancelled. Save your project and reopen Launcher to finish the update.');
+    },
+    debugReinstall: (value = '') => run(async () => {
+      const tag = typeof value === 'string' && formatLauncherVersion(value.trim() || version);
       if (!tag) return report('error', 'Enter a Launcher version such as v1.11.');
       await checkRelease(true, tag);
       return download();
