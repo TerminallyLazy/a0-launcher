@@ -28,7 +28,15 @@ esac
 version=v24.24.0
 dist="node-$version-darwin-$arch"
 export PATH="$tools_dir/$dist/bin:$tools_dir/bin:$PATH"
-if ! node -e "require('./packaging/scripts/tooling').nodeDistribution()" >/dev/null 2>&1; then
+
+check_node_distribution() {
+  node -e '
+    if (process.arch !== process.argv[1]) throw new Error("Expected Node.js for " + process.argv[1]);
+    require("./packaging/scripts/tooling").nodeDistribution();
+  ' "$arch"
+}
+
+if ! check_node_distribution >/dev/null 2>&1; then
   (
     cd "$tools_dir"
     curl --fail --silent --show-error --location --retry 3 \
@@ -38,8 +46,8 @@ if ! node -e "require('./packaging/scripts/tooling').nodeDistribution()" >/dev/n
     rm -f "$dist.tar.gz"
   )
   hash -r
+  check_node_distribution
 fi
-node -e "require('./packaging/scripts/tooling').nodeDistribution()"
 npm ci --ignore-scripts --no-audit --no-fund
 
 case "$mode" in
