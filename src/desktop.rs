@@ -5,6 +5,29 @@ use rune::{FileDialogOptions, MessageButton, MessageDialog, Tx};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+// A transparent Rune surface is needed for the sidebar material. AppKit
+// also clears the standard title bar outside that surface. Restore the
+// window backing color while retaining the material and native controls.
+#[cfg(target_os = "macos")]
+pub fn style_main_window(window: &rune::WindowHandle) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSColor};
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(number) = window.window_number() else {
+        return;
+    };
+    if let Some(host) =
+        NSApplication::sharedApplication(main).windowWithWindowNumber(number as isize)
+    {
+        let color =
+            NSColor::colorWithSRGBRed_green_blue_alpha(24. / 255., 24. / 255., 26. / 255., 1.);
+        host.setTitlebarAppearsTransparent(false);
+        host.setBackgroundColor(Some(&color));
+    }
+}
+
 #[cfg(target_os = "linux")]
 const BACKEND_KEYS: [&str; 2] = ["RUNE_UNIX_BACKEND", "GDK_BACKEND"];
 

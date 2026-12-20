@@ -182,7 +182,7 @@ function showWorkspacePersistedDialog(progress = {}) {
   next.textContent = `When everything looks right, ${source} can be safely deleted.`;
   const reminder = document.createElement("p");
   reminder.className = "dm-field-hint";
-  reminder.textContent = "The old Instance was kept running so you can compare before deleting it.";
+  reminder.textContent = "The original Instance is stopped. To use it again on the same ports, stop the replacement first.";
   body.appendChild(summary);
   body.appendChild(next);
   body.appendChild(reminder);
@@ -2198,6 +2198,7 @@ function initSubscriptions() {
         store.runtime = state?.runtime || null;
         store.runtimeDiagnostics = state?.runtimeDiagnostics || store.runtimeDiagnostics || null;
         store.portPreferences = state?.portPreferences || null;
+        store.storagePreferences = state?.storagePreferences || null;
         store.instanceDefaults = state?.instanceDefaults || null;
         store.hostAccess = state?.hostAccess || null;
         store.a0Tag = state?.a0Tag || null;

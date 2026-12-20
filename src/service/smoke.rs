@@ -55,6 +55,28 @@ impl Service {
     }
     pub(super) async fn report(&self, surface: &str, body: Value) -> Result<Value> {
         ensure!(self.smoke);
+        if body["viewport"] == true {
+            ensure!(surface == "main");
+            return self.native("smoke.viewport", Value::Null).await;
+        }
+        // Exercise mixed local/remote cards and the setup walkthrough through
+        // the same event and sanitization paths as a normal inventory refresh.
+        // These display-only examples never become resolvable service targets.
+        if let Some(preview) = body["preview"].as_str() {
+            ensure!(surface == "main");
+            match preview {
+                "dashboard" => self.publish("docker-manager:state", self.sanitize_state(&demo_inventory())),
+                "install" => self.publish("docker-manager:progress", json!({
+                    "opId":"demo-install","type":"install","status":"running","targetTag":"latest",
+                    "message":"Downloading Agent Zero","canCancel":true,
+                    "progress":64,"downloadProgress":78,"extractProgress":42
+                })),
+                _ => anyhow::bail!("Unknown fixture"),
+            }
+            return Ok(json!(
+                std::env::var("A0_LAUNCHER_SMOKE_CAPTURE").as_deref() == Ok("1")
+            ));
+        }
         if let Some(id) = body["probe"].as_str() {
             let tab = self.tab(id);
             if tab["canReload"] != true || (surface != "main" && surface != id) {
@@ -87,4 +109,34 @@ impl Service {
         }
         Ok(Value::Null)
     }
+}
+
+fn demo_inventory() -> Value {
+    let local = |id: &str, name: &str, color: &str, port: u16| {
+        let mut row = json!({
+            "containerId":id, "containerName":format!("a0-{}",name.to_lowercase()), "instanceName":name,
+            "isBackendImage":true,"tag":"latest","versionTag":"latest","instanceColor":color,
+            "state":if port == 0 {"exited"} else {"running"}, "imageRef":"agent0ai/agent-zero:latest",
+            "workspaceStorage":{"target":"/a0/usr","mode":"host_directory","persistent":true}
+        });
+        if port > 0 {
+            row["uiUrl"] = format!("http://127.0.0.1:{port}/").into();
+            row["ports"] =
+                json!([{"privatePort":80,"publicPort":port,"type":"tcp","ip":"127.0.0.1"}]);
+        }
+        row
+    };
+    let remote = |id: &str, name: &str, color: &str| {
+        json!({
+            "id":id,"name":name,"url":format!("https://{id}.example.org/"),
+            "color":color,"icon":"language","health":{"status":"online"}
+        })
+    };
+    json!({
+        "onboarding":"complete","runtime":{"state":"ready","platform":std::env::consts::OS},
+        "versions":[{"id":"latest","displayVersion":"latest","category":"official_release","availability":"installed"}],
+        "containers":[local("abc123","Workspace","blue",8880),local("abc456","Sandbox","violet",0),
+            local("abc789","Research","green",8881),local("abcdef","Studio","amber",0)],
+        "remoteInstances":[remote("staging","Staging","rose"),remote("team","Team","cyan")]
+    })
 }

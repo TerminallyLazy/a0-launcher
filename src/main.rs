@@ -284,6 +284,12 @@ struct State {
 
 impl State {
     fn start(&mut self, window: WindowHandle, smoke: bool) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        desktop::style_main_window(&window);
+        #[cfg(windows)]
+        wry::webview_version().context(
+            "Install or repair the Microsoft Edge WebView2 Runtime, then reopen Launcher.",
+        )?;
         let resources = Resources::locate(smoke)?;
         let worker = Worker::launch(&resources, self.app.clone().unwrap())?;
         if cfg!(windows) {
@@ -583,6 +589,23 @@ impl State {
                 return Ok(Value::Bool(
                     matches!((tab, owner), (Some(tab), Some(doc)) if tab.surface.shares_window(doc)),
                 ));
+            }
+            "smoke.viewport" if self.smoke_pass.is_some() => {
+                let handle = self
+                    .documents
+                    .get(MAIN)
+                    .and_then(|d| d.window.as_ref())
+                    .context("Launcher window unavailable")?;
+                let height = if let Some(p) = handle.placement() {
+                    f64::from(p.content_size.1) / p.scale
+                } else {
+                    // Wayland does not expose absolute window placement.
+                    let w = handle
+                        .native_window()
+                        .context("Launcher window not ready")?;
+                    f64::from(w.inner_size().height) / w.scale_factor()
+                };
+                return Ok(json!({"height": height, "tools": dashboard::TOOLS_HEIGHT}));
             }
             "smoke.finish" if self.smoke_pass.is_some() => {
                 let pass = p["ok"] == true;
@@ -1168,7 +1191,7 @@ fn main() {
         }
         rune::QuitResponse::Quit
     })
-    .on_quit_cleanup(Duration::from_secs(10), |s, token, _| {
+    .on_quit_cleanup(worker::QUIT_GRACE, |s, token, _| {
         s.closing = true;
         // Tear down WebView children while their native parents still exist.
         s.instances.clear();

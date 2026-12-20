@@ -21,6 +21,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "objc2",
+ "objc2-app-kit",
  "objc2-application-services",
  "objc2-av-foundation",
  "objc2-core-foundation",

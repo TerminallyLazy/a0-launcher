@@ -1605,7 +1605,7 @@ function renderDockerInstance(list, c, state) {
     workspaceMigrationAvailable(c) ? menuButton("drive_file_move", "Persist a0/usr data", async () => {
       if (!(await confirmAction({
         title: `Create persistent /a0/usr storage for ${displayName}?`,
-        description: "The source container will pause during the snapshot and resume afterward. Any running AI work stops and must be resumed manually. The existing container stays until the persistent replacement starts successfully.",
+        description: "Launcher stops the original Instance so its replacement can use the same ports. The original stays available but stopped. If migration fails, Launcher tries to restart it. Resume any AI work manually.",
         action: "Create storage"
       }))) return;
       await window.dockerManagerActions?.migrateLocalInstanceStorage?.(containerId);

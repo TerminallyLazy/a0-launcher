@@ -166,7 +166,8 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
   const hostDefaults = normalizeHostAccessConfig(window.__dmLastState?.hostAccess?.defaults, {}, "local");
   const launcherDefaultFolder = String(window.__dmLastState?.hostAccess?.defaults?.folder || "");
   const editingCredentials = editing?.launcherCredentials?.saved === true ? editing.launcherCredentials : null;
-  const editingHostAccess = editing
+  let savedOrigin = normalizeUrlInput(editing?.url)?.origin;
+  let editingHostAccess = editing
     ? hostAccessConfigForTarget(window.__dmLastState || {}, { kind: "remote", instanceId: editing.id })
     : null;
   const hostScopes = editingHostAccess ? editingHostAccess.scopes : { ...hostDefaults.scopes, computer_use: false };
@@ -244,19 +245,6 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     if (!completed) options.onCancel?.();
   };
 
-  const syncCertificateTrust = () => {
-    const https = isHttpsUrlInput(urlInput?.value || "");
-    const certificateOptions = dialog.querySelector("#remoteCertificateOptions");
-    if (certificateOptions) certificateOptions.hidden = !https;
-    if (!certificateTrustInput) return;
-    certificateTrustInput.disabled = !https;
-    if (!https) certificateTrustInput.checked = false;
-  };
-  urlInput?.addEventListener("input", () => {
-    syncCertificateTrust();
-    if (!nameInput || nameInput.dataset.dirty) return;
-    nameInput.value = defaultRemoteName(urlInput.value);
-  });
   if (editing) {
     if (urlInput) urlInput.value = String(editing.url || "");
     if (nameInput) {
@@ -265,7 +253,6 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     }
     if (certificateTrustInput) certificateTrustInput.checked = editing.allowUntrustedCertificate === true;
   }
-  syncCertificateTrust();
   let credentialMode = "keep";
   const setCredentialMode = (mode) => {
     credentialMode = ["keep", "change", "remove"].includes(mode) ? mode : "keep";
@@ -283,7 +270,7 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     nameInput.dataset.dirty = "1";
   });
   bindScopeDependency(dialog.querySelector(".dm-host-access-setup"));
-  bindHostAccessState(dialog.querySelector(".dm-host-access-setup"), {
+  const syncHostControls = bindHostAccessState(dialog.querySelector(".dm-host-access-setup"), {
     configuredSelector: "#remoteHostAccessConfigured"
   });
   const syncHostChoice = () => {
@@ -297,16 +284,43 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
   });
   syncHostChoice();
 
+  let consentOrigin = savedOrigin;
+  const syncAddress = () => {
+    const address = normalizeUrlInput(urlInput?.value);
+    if (editing && address?.origin !== consentOrigin) {
+      consentOrigin = address?.origin;
+      if (certificateTrustInput) certificateTrustInput.checked = false;
+      if (hostAccessInput) hostAccessInput.checked = false;
+      syncHostControls?.();
+      syncHostChoice();
+    }
+    const https = address?.protocol === "https:";
+    const certificateOptions = dialog.querySelector("#remoteCertificateOptions");
+    if (certificateOptions) certificateOptions.hidden = !https;
+    if (certificateTrustInput) {
+      certificateTrustInput.disabled = !https;
+      if (!https) certificateTrustInput.checked = false;
+    }
+    return address;
+  };
+  urlInput?.addEventListener("input", () => {
+    syncAddress();
+    if (!nameInput || nameInput.dataset.dirty) return;
+    nameInput.value = defaultRemoteName(urlInput.value);
+  });
+  syncAddress();
+
   dialog.querySelectorAll("[data-dialog-close]").forEach((btn) => {
     btn.addEventListener("click", cancel);
   });
   dialog.addEventListener("mousedown", (event) => {
     if (event.target === dialog) cancel();
   });
-  form?.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  const submit = dialog.querySelector('button[type="submit"]');
+  const save = async () => {
     const url = urlInput?.value || "";
-    if (!normalizeUrlInput(url)) {
+    const address = syncAddress();
+    if (!address) {
       window.toastFrontendError?.("Enter a valid Instance URL.", "Agent Zero");
       return;
     }
@@ -324,7 +338,12 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
         (!usernameInput?.value.trim() ? usernameInput : passwordInput)?.focus();
         return;
       }
-      const hostAccessEdit = remoteHostAccessEditPayload(editingHostAccess, {
+      // The service pauses the old grant when it saves a different origin.
+      // Compare with that paused state so an explicit opt-in is always sent.
+      const priorAccess = address.origin === savedOrigin
+        ? editingHostAccess
+        : { ...editingHostAccess, configured: false, masterEnabled: false };
+      const hostAccessEdit = remoteHostAccessEditPayload(priorAccess, {
         connect: hostAccessInput?.checked === true,
         folder: hostFolder?.value || "",
         scopes: readHostAccessScopes(dialog.querySelector(".dm-host-access-setup"))
@@ -339,6 +358,8 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
         allowUntrustedCertificate: certificateTrustForUrl(url, certificateTrustInput?.checked)
       });
       if (!updated) return;
+      savedOrigin = address.origin;
+      editingHostAccess = priorAccess;
       if (credentialAction.action === "save") {
         const saved = await window.dockerManagerActions?.setRemoteInstanceCredentials?.(
           instanceId,
@@ -405,6 +426,17 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     completed = true;
     closeDialog(dialog);
     await options.onAdded?.(result);
+  };
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    // Serialize the URL, login and Host access writes for this Instance.
+    if (submit?.disabled) return;
+    if (submit) submit.disabled = true;
+    try {
+      await save();
+    } finally {
+      if (submit) submit.disabled = false;
+    }
   });
 
   document.body.appendChild(dialog);

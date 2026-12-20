@@ -30,9 +30,17 @@ enum UpdateState {
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "lowercase")]
+enum CreateReason {
+    Versions,
+    Busy,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InstanceTools {
     create: bool,
+    create_reason: Option<CreateReason>,
     connect: bool,
     runtime: Option<bool>,
 }
@@ -366,7 +374,7 @@ fn update(s: &Snapshot) -> Option<El> {
     )
 }
 
-const TOOLS_HEIGHT: f32 = 64.;
+pub(super) const TOOLS_HEIGHT: f32 = 64.;
 static PLUS: Icon = glyph(
     "a0-add-instance",
     r#"<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
@@ -446,29 +454,36 @@ pub fn toolbar(s: &Snapshot, x: f32, width: f32) -> Option<(El, f32)> {
             enabled,
         ));
     }
-    bar = bar
-        .child(action_button(
-            "create",
-            if compact {
-                "Create local"
-            } else {
-                "Create local Instance"
-            },
-            &PLUS,
-            true,
-            tools.create,
-        ))
-        .child(action_button(
-            "connect",
-            if compact {
-                "Add remote"
-            } else {
-                "Add remote Instance"
-            },
-            &LINK,
-            false,
-            tools.connect,
-        ));
+    let mut create = action_button(
+        "create",
+        if compact {
+            "Create local"
+        } else {
+            "Create local Instance"
+        },
+        &PLUS,
+        true,
+        tools.create,
+    );
+    if !tools.create
+        && let Some(reason) = &tools.create_reason
+    {
+        create.set_help(match reason {
+            CreateReason::Versions => "Agent Zero versions are not ready yet",
+            CreateReason::Busy => "Another operation is running",
+        });
+    }
+    bar = bar.child(create).child(action_button(
+        "connect",
+        if compact {
+            "Add remote"
+        } else {
+            "Add remote Instance"
+        },
+        &LINK,
+        false,
+        tools.connect,
+    ));
     if s.blocked || s.update == UpdateState::Installing {
         bar = bar.inert().opacity(0.45);
     }
@@ -580,6 +595,11 @@ mod tests {
         state.active = None;
         state.dashboard.as_mut().unwrap().active = true;
         assert_eq!(width(&state, MAIN, 1280.), 0.);
+        data["tools"] = json!({"create":false, "createReason":"versions", "connect":true});
+        assert!(serde_json::from_value::<Snapshot>(data.clone()).is_ok());
+        data["tools"]["createReason"] = json!("untrusted text");
+        assert!(serde_json::from_value::<Snapshot>(data.clone()).is_err());
+        data["tools"] = serde_json::Value::Null;
         data["url"] = json!("https://private.invalid");
         assert!(serde_json::from_value::<Snapshot>(data).is_err());
     }

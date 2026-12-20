@@ -54,13 +54,17 @@
     await until(() => document.body.classList.contains('dm-native-instance-tools') &&
       getComputedStyle(document.querySelector('.dm-instances-actions').parentElement).display === 'none',
       'Rune Instance toolbar did not take over the dashboard actions');
-    const dashboardHeight = innerHeight;
+    // Acknowledging the snapshot precedes Rune layout and the WebView resize.
+    // Check both sizes against the native content area, allowing DPI rounding.
+    const { height, tools } = await window.__a0Smoke({ viewport: true });
+    const fits = expected => Math.abs(innerHeight - expected) <= 2;
+    await until(() => fits(height - tools), 'Instance toolbar did not reserve its height');
     command('versions');
-    await until(() => innerHeight > dashboardHeight, 'Versions did not reclaim the Instance toolbar height');
+    await until(() => fits(height), 'Versions did not reclaim the Instance toolbar height');
     command('connect');
     check(!document.getElementById('remoteInstanceDialog'), 'stale toolbar action escaped the Instances page');
     command('sessions');
-    await until(() => innerHeight === dashboardHeight, 'Instance toolbar did not return');
+    await until(() => fits(height - tools), 'Instance toolbar did not return');
     command('connect');
     await until(() => document.getElementById('remoteInstanceDialog'), 'native Add remote action failed');
     document.querySelector('#remoteInstanceDialog .dm-dialog-footer [data-dialog-close]').click();
@@ -97,12 +101,19 @@
     const opened = await api.openInstanceUi(target);
     check(opened?.opened, 'open failed ' + (opened?.message || ''));
     const tabId = opened.tabId;
-    await until(() => innerWidth > dashboardWidth && innerHeight > dashboardHeight &&
+    await until(() => innerWidth > dashboardWidth && fits(height) &&
       document.querySelector('#dmInstanceTabViewport')?.getBoundingClientRect().height > 100,
       'Instance did not reclaim the native sidebar or its tab viewport');
     await visible(tabId);
     check((await api.selectInstanceHome()).tabs[0]?.active === false, 'home selection failed');
     await until(() => innerWidth === dashboardWidth, 'native dashboard did not return on Home');
+    command('connect');
+    await until(() => document.getElementById('remoteInstanceDialog'), 'Add remote unavailable on Home');
+    const tab = document.querySelector('.dm-instance-tab[data-tab-id]')?.getBoundingClientRect();
+    check(tab?.width && document.elementFromPoint(tab.x + tab.width / 2, tab.y + tab.height / 2)
+      ?.closest('#remoteInstanceDialog'), 'live tab overlays remote form');
+    document.querySelector('#remoteInstanceDialog .dm-dialog-footer [data-dialog-close]').click();
+    await until(() => !document.getElementById('remoteInstanceDialog'), 'remote form did not close on Home');
     check((await api.openInstanceUi(target)).focusedExisting, 'did not reuse tab');
     await report('opened Instance, returned home, reused live tab');
     check((await api.detachInstanceTab(tabId)).detached, 'detach failed');
@@ -123,6 +134,20 @@
     await visible(tabId);
     check((await api.closeInstanceTab(second.tabId)).tabs?.length === 1, 'second tab close failed');
     check((await api.closeInstanceTab(tabId)).tabs?.length === 0, 'close failed');
+    await until(() => innerWidth === dashboardWidth && fits(height - tools),
+      'closing tabs did not restore the dashboard');
+    const capture = await window.__a0Smoke({ preview: 'dashboard' });
+    await until(() => document.querySelectorAll('#localList .dm-card-title').length === 6 &&
+      !document.getElementById('createLocalInstanceBtn').disabled, 'mixed dashboard did not render');
+    await report('local and remote cards ready');
+    if (capture) await pause(3500);
+    await window.__a0Smoke({ preview: 'install' });
+    await until(() => document.querySelector('#operationProgressDialog .dm-setup-showcase img')?.naturalWidth > 0,
+      'installation walkthrough did not load');
+    command('settings');
+    check(section() === 'sessions', 'navigation bypassed the installation dialog');
+    await report('installation walkthrough ready');
+    if (capture) await pause(3500);
     check(!errors.length, 'renderer error');
     await report('reattached, checked same-origin isolation and closed both Instances', true);
   }

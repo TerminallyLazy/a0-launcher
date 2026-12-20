@@ -41,6 +41,10 @@ function instanceTools() {
   for (const [action, id] of Object.entries(toolIds)) {
     const button = document.getElementById(id);
     if (!button?.dataset.bound) return null;
+    if (action === "create" && button.disabled) {
+      if (button.title === "Agent Zero versions are not ready yet") tools.createReason = "versions";
+      if (button.title === "Another operation is running") tools.createReason = "busy";
+    }
     tools[action] = action === "runtime" && button.hidden ? null : !button.disabled && !button.hidden;
   }
   return tools;
@@ -110,7 +114,7 @@ function bindDashboard(present) {
   function bindTools() {
     const group = document.querySelector(".dm-instances-actions");
     if (group) controls.observe(group, {
-      attributes: true, subtree: true, attributeFilter: ["disabled", "hidden", "data-bound"]
+      attributes: true, subtree: true, attributeFilter: ["disabled", "hidden", "title", "data-bound"]
     });
     publish();
   }

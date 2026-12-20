@@ -1982,7 +1982,8 @@ body {
 .dm-dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 4100;
+  /* Keep open forms above the live Instance tab strip on Home. */
+  z-index: 4250;
   display: flex;
   align-items: center;
   justify-content: center;

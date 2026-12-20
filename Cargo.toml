@@ -78,6 +78,7 @@ strip = "debuginfo"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSColor", "NSResponder", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFDictionary", "CFNumber", "CFString"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["AXUIElement", "HIServices"] }

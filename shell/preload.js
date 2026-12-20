@@ -68,7 +68,8 @@
   on('docker-manager:instanceTabs', (_, snapshot) => rememberTabs(snapshot));
   window.addEventListener('keydown', (event) => {
     if (!event.isTrusted || event.altKey || event.isComposing || event.defaultPrevented) return;
-    if (!detachedId && document.getElementById('dmConfirmDialog')) return;
+    if (!detachedId && (document.getElementById('dmConfirmDialog') ||
+      document.querySelector?.(".dm-dialog-backdrop, dialog[open], [aria-modal='true']"))) return;
     const { key, code, ctrlKey: control, metaKey: meta, shiftKey: shift } = event;
     const tab = tabs.find(t => detachedId ? t.id === detachedId : t.active && !t.detached);
     const command = platform === 'darwin' ? meta && !control : control && !meta;
