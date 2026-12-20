@@ -101,26 +101,36 @@ fn storage(images: &Value, free: Option<u64>, latest: &Value) -> Value {
 }
 
 impl Service {
-    async fn describe(
-        &self,
-        engine: &Engine,
-        profile: &Value,
-        containers: &mut Value,
-        force: bool,
-    ) -> Value {
+    async fn inspect_inventory(&self, engine: &Engine, containers: &mut Value) {
         self.load_health().await;
         self.enrich_storage(engine, containers).await;
         self.enrich_git(engine, containers).await;
-        let mut remotes = profile["remoteInstances"].clone();
+    }
+
+    // The user may edit the lightweight inventory while a cold catalog refresh
+    // is in flight. No cache exists for patch_cached to update in that case.
+    // Read the profile last and publish synchronously once this returns.
+    async fn apply_profile(&self, containers: &mut Value, force: bool) -> Result<Value> {
+        let guard = self.settings_gate.lock().await;
+        let mut profile = self.store("readProfile", json!([])).await?;
+        let mut remotes = profile["remoteInstances"].take();
+        profile["onboarding"] = self
+            .store(
+                "readOnboarding",
+                json!([{"containers":containers,"remoteInstances":remotes}]),
+            )
+            .await?;
+        drop(guard);
         for (list, kind) in [(containers, "local"), (&mut remotes, "remote")] {
             if let Some(rows) = list.as_array_mut() {
                 for row in rows {
-                    identity(row, profile, kind == "remote");
+                    identity(row, &profile, kind == "remote");
                 }
             }
             self.enrich_health(list, kind, force);
         }
-        remotes
+        profile["remoteInstances"] = remotes;
+        Ok(profile)
     }
 
     async fn derived(&self, force: bool) -> Result<Value> {
@@ -137,13 +147,11 @@ impl Service {
             (runtime, diagnostics)
         };
         let dir = self.data.clone();
-        let ((runtime, diagnostics), profile, catalog, free) = tokio::join!(
+        let ((runtime, diagnostics), catalog, free) = tokio::join!(
             runtime,
-            self.store("readProfile", json!([])),
             self.catalog_data(force),
             tokio::task::spawn_blocking(move || fs2::available_space(dir).ok())
         );
-        let profile = profile?;
         let (images, mut containers) =
             if env["dockerAvailable"] == true || diagnostics["reachable"] == true {
                 tokio::try_join!(
@@ -153,9 +161,7 @@ impl Service {
             } else {
                 (json!([]), json!([]))
             };
-        let remotes = self
-            .describe(&engine, &profile, &mut containers, force)
-            .await;
+        self.inspect_inventory(&engine, &mut containers).await;
         let retained = retained_instances(&self.image_repo, &containers);
         let active = active_name(&self.image_repo);
         let id = array(&containers)
@@ -178,21 +184,17 @@ impl Service {
             ui
         );
         let versions = versions?;
-        let onboarding = self
-            .store(
-                "readOnboarding",
-                json!([{"containers":containers,"remoteInstances":remotes}]),
-            )
-            .await?;
+        let mut profile = self.apply_profile(&mut containers, force).await?;
         let mut state = json!({
-            "versions":versions["versions"],"retainedInstances":retained,"onboarding":onboarding,
+            "versions":versions["versions"],"retainedInstances":retained,
             "uiUrl":url,"lastSyncedAt":versions["lastSyncedAt"],"offline":versions["offline"],
             "storage":storage(&images,free.ok().flatten(),&versions["latestReleaseTag"]),
             "runtime":runtime,"runtimeDiagnostics":diagnostics,
         });
         state["containers"] = containers;
-        state["remoteInstances"] = remotes;
         for field in [
+            "onboarding",
+            "remoteInstances",
             "retentionPolicy",
             "portPreferences",
             "storagePreferences",
@@ -200,7 +202,7 @@ impl Service {
             "a0Tag",
             "hostAccess",
         ] {
-            state[field] = profile[field].clone();
+            state[field] = profile[field].take();
         }
         Ok(state)
     }
@@ -250,13 +252,11 @@ impl Service {
                 engine.call("listVolumes", json!([]))
             )
         };
-        let (profile, mut runtime, diagnostics, items) = tokio::join!(
-            self.store("readProfile", json!([])),
+        let (mut runtime, diagnostics, items) = tokio::join!(
             self.assess_runtime(&env),
             self.runtime_diagnostics(&env),
             listings
         );
-        let profile = profile?;
         let (mut images, mut containers, volumes) =
             items.unwrap_or_else(|_| (json!([]), json!([]), json!([])));
         if let Some(rows) = images.as_array_mut() {
@@ -272,19 +272,12 @@ impl Service {
         if available && runtime["state"] != "ready" {
             runtime = discovery::ready(&env);
         }
-        let remotes = self
-            .describe(&engine, &profile, &mut containers, false)
-            .await;
-        let onboarding = self
-            .store(
-                "readOnboarding",
-                json!([{"containers":containers,"remoteInstances":remotes}]),
-            )
-            .await?;
-        let visible=self.sanitize_state(&json!({"containers":containers,"remoteInstances":remotes,"runtime":runtime,
+        self.inspect_inventory(&engine, &mut containers).await;
+        let profile = self.apply_profile(&mut containers, false).await?;
+        let visible=self.sanitize_state(&json!({"containers":containers,"remoteInstances":profile["remoteInstances"],"runtime":runtime,
             "backgroundOperations":self.background_operations(),"a0Tag":profile["a0Tag"],"hostAccess":profile["hostAccess"]}));
         Ok(json!({
-            "dockerAvailable":available,"onboarding":onboarding,"environment":env,"runtime":visible["runtime"],
+            "dockerAvailable":available,"onboarding":profile["onboarding"],"environment":env,"runtime":visible["runtime"],
             "runtimeDiagnostics":diagnostics,"images":images,"volumes":volumes,"containers":visible["containers"],
             "remoteInstances":visible["remoteInstances"],"hostAccess":public_host(&profile["hostAccess"]),
             "a0Tag":visible["a0Tag"],"backgroundOperations":visible["backgroundOperations"]
@@ -295,6 +288,32 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cold_publication_includes_an_edit_submitted_during_discovery() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Service::fixture(root.path());
+        std::rc::Rc::get_mut(&mut app.0).unwrap().smoke = true;
+
+        // Queue the save before publication without relying on scheduler timing.
+        // Until the first full refresh, there is no cached snapshot to patch.
+        let gate = app.settings_gate.lock().await;
+        let input = json!({"name":"Workspace","url":"https://fixture.example.test/"});
+        let save = app.settings_action("addRemoteInstance", &input);
+        let mut containers = json!([]);
+        let publish = app.apply_profile(&mut containers, false);
+        tokio::pin!(save, publish);
+        assert!(futures_util::poll!(&mut save).is_pending());
+        assert!(futures_util::poll!(&mut publish).is_pending());
+        drop(gate);
+        let (saved, profile) = tokio::join!(save, publish);
+        let (saved, profile) = (saved?, profile?);
+        assert!(app.cached.borrow().is_null());
+        assert_eq!(profile["onboarding"], "complete");
+        assert_eq!(profile["remoteInstances"][0]["id"], saved["id"]);
+        assert_eq!(profile["remoteInstances"][0]["name"], "Workspace");
+        Ok(())
+    }
+
     #[test]
     fn retained_order_and_original_tag() {
         let rows = retained_instances(
