@@ -2,9 +2,13 @@
 
 This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
+## Rust service verification
+
+The [verification workflow](https://github.com/TerminallyLazy/a0-launcher/actions/workflows/verify.yml) runs the native Rust tests, separate JavaScript reference tests and real window checks. Match the commit and branch to the build under review. The six packaged jobs are opt-in. Confirm that each ran before claiming package coverage.
+
 ## Earlier Rune verification on 2026-12-20
 
-The following runs used the earlier Node service. The Rust service needs its own build and test results.
+These historical runs used the earlier Node service. They cover the initial Rune shell.
 
 [The first complete fork run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50617369310) at `4f7e26d` passed ten jobs. It ran three native development builds and six packaged tests on x64 and ARM64 across macOS, Windows and Linux. Each GUI test used a synthetic login and verified isolated same-origin tabs through detach and reattachment. The Windows x64 job exercised NSIS recovery and reinstall with disposable profiles. That run used the extracted AppImage and Windows directory build. It did not install a signed update or access a real user profile.
 
@@ -14,7 +18,7 @@ The subsequent splash fix was checked on Apple Silicon with [Agent Zero’s actu
 
 ## Source and artifacts
 
-- Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
+- Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `main` and `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork’s `codex/migrate-to-rune` branch, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
 - Inspect the packaged tests separately. The Mac jobs open the app extracted from the update ZIP and verify the DMG. Both Windows package jobs reinstall the Launcher with an isolated test identity. The Linux package jobs check extract-and-run, the version banner, rollback after a simulated relaunch failure and a successful swap in a temporary folder. The Linux x64 job also checks Docker on a hosted runner. Inspect each result before claiming coverage.
 - Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
 - Verify the six native build receipts, architecture, licenses, checksums and sizes. Check that the bundle contains a single Launcher executable and no Node runtime, Node modules or reference service. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.

@@ -15,7 +15,7 @@ This scope owns top-level project policy, product language, release/version expe
 Root-owned files and folders:
 
 - `AGENTS.md`: repo-wide DOX rail and Child DOX Index.
-- `README.md`: public product overview and user/developer quick start, with its installation screenshot in `docs/res/launcher-installation.png`.
+- `README.md`: public product overview and user/developer quick start, with the dashboard and installation screenshots under `docs/res/`.
 - `package.json` and `package-lock.json` own the public release version, test dependencies, npm scripts and default fork metadata.
 - `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `rune.toml` and `.rune-pin.json` own the native launcher, Windows executable resources and pinned build inputs.
 - `.gitignore`, `LICENSE`: repository metadata.
@@ -72,7 +72,7 @@ A0_LAUNCHER_LOCAL_REPO=. npm start
 - Keep the native version in sync with the packaging command, including `--version` on Unix. Rune must be able to probe a staged AppImage before desktop initialization. Never start a worker or change application state to answer a version query.
 - The trusted document retains `window.space` update diagnostics. A requested version selects a verified GitHub asset and installation still requires native confirmation.
 - `A0_LAUNCHER_GITHUB_REPO` selects a fork during build or development. Packaging must record the intended repository in `shell/build-info.json`.
-- `A0_LAUNCHER_LOCAL_REPO` and `A0_LAUNCHER_USE_LOCAL_CONTENT` apply only to development. Use `npm run test:smoke` for an isolated launch.
+- `A0_LAUNCHER_LOCAL_REPO` selects a local UI checkout during development. The retired `A0_LAUNCHER_USE_LOCAL_CONTENT` flag is ignored. Use `npm run test:smoke` for an isolated launch.
 - Docker images default to `agent0ai/agent-zero`.
 - Normal Create local Instance pickers list only Agent Zero releases and local Agent Zero builds. Arbitrary Docker images belong to the Advanced developer flow and must not appear as normal versions or setup choices.
 - Advanced Developer is a file-first Docker workspace. It may open bounded project-root Dockerfiles, Compose YAML, `.dockerignore`, and `.env.example` files; edit them through the bundled code editor; save or export them through named shell-owned file intents; and run only fixed Validate, Build, Up, Stop, Logs, and Down actions against the selected Docker runtime. Keep quick custom image execution as a subordinate one-off flow and never expose generic shell or Docker command execution.

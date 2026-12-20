@@ -1,12 +1,14 @@
 # Agent Zero Launcher
 
 <p align="center">
-<img src="docs/res/launcher-installation.png" alt="Agent Zero Launcher downloading Agent Zero with the installation walkthrough" width="100%" />
+  <img src="docs/res/launcher-dashboard.png" alt="Rune dashboard with four local and two remote sample Instances, their status and controls" width="100%" />
 </p>
 
-Use Agent Zero Launcher to run Agent Zero locally or connect to an existing server. Choose **Add remote Instance** to open a URL without installing Docker. For a local Instance, choose a Version, download it, then create the Instance and select **Open UI**.
+Run Agent Zero locally or connect to an existing server. Choose **Add remote Instance** to open a URL without installing Docker. For a local Instance, download a Version, choose **Create local Instance**, then select **Open UI**.
 
-**The Rune migration is in development on `TerminallyLazy/a0-launcher`.** This branch starts from v1.11 and has no published Rune release. The screenshot above shows the earlier installation walkthrough.
+This fork runs on **Rune and Rust**. The desktop app uses the system webview and ships without Electron or Node.js. On macOS the sidebar can use native glass while the title bar stays opaque.
+
+The fork is based on v1.11. There is no published Rune release yet. [Run it from source](#try-the-desktop-app-from-source) or [build a local package](docs/running-ui.md#build-a-local-package). The screenshots show the macOS build with sample Instances and simulated installation progress.
 
 ## Try the desktop app from source
 
@@ -30,9 +32,20 @@ npm start
 ## Working with Instances
 
 - **Local Instances** use a Docker-compatible runtime such as Docker Desktop, Docker Engine, Colima or rootless Docker. Browse Versions even when the runtime is stopped. See [Runtime troubleshooting](docs/runtime-troubleshooting.md) for setup and repair.
-- **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. Removing an Instance leaves its persistent workspace in place. Review **Storage volumes** separately before deleting data.
+- **Workspaces** usually live under `~/agent-zero` and mount at `/a0/usr`. You can also use named Docker volumes. When removing an Instance, choose **Keep folder** or **Keep volume** to retain its data. **Delete folder** and **Delete volume** remove the selected storage.
 - **Host access** lets an Instance use selected files, commands, Browser or Computer Use through the A0 CLI. Review the folder and permissions before saving. Fresh local defaults enable file reads, writes, commands and Computer Use. Browser is opt-in. New remote Instances start with Host access off.
 - **Open UI** focuses an existing tab or opens a new one. Drag tabs to reorder them or drag outside the strip to detach. Closing the tab or detached window ends its Host access connection and leaves the Instance running. Returning to Launcher keeps the connection open.
+
+<details>
+<summary>See the installation walkthrough</summary>
+
+<p align="center">
+  <img src="docs/res/launcher-installation.png" alt="Agent Zero installation walkthrough in the Rune app showing the download and background controls" width="100%" />
+</p>
+
+</details>
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -44,9 +57,11 @@ Tabs use the Instance favicon by default. In **Colour/Icon**, choose **Favicon**
 
 ## Switching from the Electron version
 
-The native [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup, dialogs, navigation, health counts, and the Instances toolbar. Its Mac sidebar uses native glass when system settings allow it. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard cards, forms, project editor, and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. The [Rust service](src/service/) runs Docker, A0 CLI, updates and Host access in a second process using the same executable. Installed apps require neither Node.js nor Electron. Node.js 24 is used for repository tooling and tests.
+The [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune/README.md) shell owns windows, startup and updates. It draws the sidebar, health counts and Instances toolbar. [Wry](https://docs.rs/wry/0.58.2/wry/) embeds the dashboard cards, forms, project editor, and separate Instance pages using WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. The [Rust service](src/service/) runs Docker, A0 CLI, updates and Host access in a second process using the same executable. Node.js 24 is used for build tools and tests.
 
+- **Existing profiles** are reused in place. Quit the old Launcher before opening the same profile in Rune.
 - **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.
+- **Changing a remote address** to a different scheme, host or port pauses automatic sign-in and Host access. Review permissions and save credentials for the new address.
 - **Remote HTTPS** uses the system webview's certificate checks. The optional unknown-issuer exception applies only to the selected Instance's health check. A healthy status alone cannot establish that sign-in will work.
 - **Linux voice input** needs a visible Instance over HTTPS or loopback. [Microphone consent](docs/faq-integration.md#how-does-microphone-access-work) can cover the entire tab, including embedded content, until it closes.
 - **Launcher updates** come from the repository selected when packaging, normally this fork. Development runs use local content and skip Launcher release checks. Agent Zero Versions and A0 CLI updates have separate sources.
@@ -70,6 +85,7 @@ Check that `rune --version` includes `2788ea8382d6`. The pin check verifies the 
 | --- | --- |
 | `npm run dev` | Run the Rune development loop with normal startup behavior. |
 | `npm test` | Test the dashboard, packaging, and historical JavaScript behavior. |
+| `npm run test:reference` | Run the earlier JavaScript service tests for comparison. |
 | `npm run test:native` | Run locked Cargo tests. |
 | `npm run desktop:dir` | Build an unpacked app with the Rust service. |
 | `npm run desktop:dist` | Build an installer or disk image for the host OS and CPU. |

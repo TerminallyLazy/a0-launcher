@@ -25,7 +25,7 @@ For a Wayland desktop without XWayland, install `xwayland` and enable it in the 
 Source builds and the virtual display test need these additional packages.
 
 ```bash
-sudo apt-get install build-essential pkg-config git libgtk-3-dev \
+sudo apt-get install build-essential pkg-config git libgtk-3-dev libssl-dev \
   libwebkit2gtk-4.1-dev libxkbcommon-dev libwayland-dev \
   dbus-daemon xvfb xauth desktop-file-utils squashfs-tools
 ```
@@ -43,7 +43,7 @@ npm ci --omit=optional --ignore-scripts
 npm run test:smoke
 ```
 
-The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The second page replaces its splash in place. Its new icon must reach the tab, and the first tab must remain signed out. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
+The test opens the dashboard in a temporary profile and starts a loopback server. It checks the credential re-entry notice and default permissions without saving changes. It moves **Rune fixture** into a separate window and back, checks that the page still responds, then signs a second Instance into the same server with synthetic credentials. The second page replaces its splash in place. Its new icon must reach the tab, and the first tab must remain signed out. The test then displays a local and remote Instance dashboard followed by the installation walkthrough with simulated progress. Set `A0_LAUNCHER_SMOKE_CAPTURE=1` to hold each of these views for a screenshot. The windows close automatically. Look for `[smoke] Both Instances kept separate sessions with no Launcher API` and exit code zero.
 
 Keep the test windows visible so Rune can lay out each page. On macOS, the test also checks which window owns the browser before and after reattachment. Run `RUNE_CPU_FIRST=only npm run test:smoke` to exercise the CPU renderer used on some Macs and virtual machines.
 
@@ -62,7 +62,7 @@ GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
 npm start
 ```
 
-This runs the locked Rust binary and loads `app/` locally. To work with another trusted copy of the interface, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. The directory must contain `app/index.html` and `package.json`. Development falls back to the current directory and then the source tree. `A0_LAUNCHER_USE_LOCAL_CONTENT=1` is redundant in a normal development checkout.
+This runs the locked Rust binary and loads `app/` locally. To work with another trusted copy of the interface, set `A0_LAUNCHER_LOCAL_REPO` to its repository root. The directory must contain `app/index.html` and `package.json`. Development falls back to the current directory and then the source tree. `A0_LAUNCHER_USE_LOCAL_CONTENT` is ignored by the Rust service.
 
 For a separate settings directory, set `A0_LAUNCHER_DATA_DIR` to an absolute path. This Bash command creates a temporary directory for the new profile.
 

@@ -11,7 +11,8 @@ These docs explain the product and workflows. Durable implementation contracts b
 This scope owns:
 
 - `running-ui.md` covers platform prerequisites, local development, the isolated smoke test, packaging and Linux diagnostics.
-- `res/launcher-installation.png`: installation screenshot displayed below the root README title.
+- `res/launcher-dashboard.png` is the full dashboard below the README title.
+- `res/launcher-installation.png` shows the walkthrough under Working with Instances.
 - `faq-integration.md` covers the Rune migration, profiles, passwords, trust, Host access, updates and the relationship to Agent Zero.
 - `runtime-troubleshooting.md`: user-facing runtime detection and repair notes for Docker-compatible endpoints, Docker contexts, and setup fallback paths.
 - `release-todos.md`: current artifact, Windows runtime matrix, installer/updater, Instance-surface, and CLI release checks, with dated verification results. Keep observed verification limits explicit, especially simulated host absence and ARM64 packaging versus native execution.
@@ -33,7 +34,7 @@ This scope owns:
 
 - Prefer short sections with concrete commands and expected outcomes.
 - Avoid duplicating long code or architecture descriptions that belong in root or scoped AGENTS docs.
-- Refresh the README screenshot from a real Launcher window during an Agent Zero image download, with the installation walkthrough visible and no private data. Preserve the full supplied scene; optimize the PNG before replacing `res/launcher-installation.png`.
+- Refresh both screenshots from the packaged Launcher window. Use the smoke fixture for public examples, label simulated data and download progress, and exclude private information. Preserve the complete window, verify the opaque title bar and optimize both PNGs losslessly.
 
 ## Verification
 

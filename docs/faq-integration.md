@@ -26,7 +26,7 @@ The new build cannot read passwords encrypted by Electron. It leaves those encry
 
 Saving replaces the old record for that Instance. New passwords use [Rune's system credential store](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/crates/rune-shell/src/credentials.rs) through macOS Keychain, Windows Credential Manager or Linux Secret Service. If saving fails, unlock the system store and try again.
 
-You can still sign in by hand. Launcher no longer intercepts manual login submissions or offers to save them afterward. Choose **Save credentials** in the Instance menu if you want automatic sign-in. Use HTTPS for remote servers. Launcher only sends saved credentials over HTTPS or to loopback addresses. If you change the server's scheme, hostname or port, save credentials again for the new address.
+You can still sign in by hand. Launcher no longer intercepts manual login submissions or offers to save them afterward. Choose **Save credentials** in the Instance menu if you want automatic sign-in. Use HTTPS for remote servers. Launcher only sends saved credentials over HTTPS or to loopback addresses. Changing the scheme, hostname or port pauses automatic sign-in and Host access. Save credentials again for the new address. Review the folder and permissions before re-enabling Host access. The health certificate exception also needs fresh approval. Changing only the path on the same server preserves these choices.
 
 ## Why is a remote Instance online when Open UI fails?
 
