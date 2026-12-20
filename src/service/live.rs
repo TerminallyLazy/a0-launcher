@@ -61,11 +61,18 @@ async fn verify() -> Result<()> {
         environment["dockerHost"]["raw"] == "unix:///var/run/docker.sock"
             && environment["dockerAvailable"] == true
     );
-    let result=engine.call("createContainer",json!([{
+    // Check the clone filter against a real Engine, including an API key
+    // that would otherwise reappear from the fixture image's defaults.
+    let mut options = json!({
         "name":name,"Image":image,"Cmd":["/fixture"],"User":"65534:65534",
+        "Env":["AUTH_PASSWORD=fixture","API_KEY_FIXTURE=fixture","FIXTURE_MARKER=keep"],
         "HostConfig":{"NetworkMode":"none","ReadonlyRootfs":true,"CapDrop":["ALL"],
-            "SecurityOpt":["no-new-privileges"],"Mounts":[{"Type":"bind","Source":workspace,"Target":"/a0/usr","ReadOnly":true}]}
-    }])).await?;
+            "SecurityOpt":["no-new-privileges"]}
+    });
+    super::replacement::isolate_clone(&mut options, &[]);
+    options["HostConfig"]["Mounts"] =
+        json!([{"Type":"bind","Source":workspace,"Target":"/a0/usr","ReadOnly":true}]);
+    let result = engine.call("createContainer", json!([options])).await?;
     let id = result["containerId"]
         .as_str()
         .context("Create returned no id")?;
@@ -128,7 +135,7 @@ async fn verify() -> Result<()> {
         .await?;
     app.closing.cancel();
     println!(
-        "[docker] Release Rust service verified Engine discovery, inventory, workspace, logs, naming, restart and cleanup."
+        "[docker] Release Rust service verified Engine discovery, clone environment filtering, inventory, workspace, logs, naming, restart and cleanup."
     );
     Ok(())
 }

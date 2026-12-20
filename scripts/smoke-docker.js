@@ -27,8 +27,12 @@ function importFixture(root, image, env) {
     ...options,
     input: [
       '#include <stdio.h>',
+      '#include <stdlib.h>',
+      '#include <string.h>',
       '#include <unistd.h>',
       'int main(void) {',
+      '  const char *kept = getenv("FIXTURE_MARKER");',
+      '  if (getenv("AUTH_PASSWORD") || getenv("API_KEY_FIXTURE") || !kept || strcmp(kept, "keep")) return 2;',
       '  FILE *file = fopen("/a0/usr/marker", "r");',
       '  char line[128];',
       '  if (!file || !fgets(line, sizeof line, file) || getuid() == 0) return 1;',
@@ -38,7 +42,8 @@ function importFixture(root, image, env) {
     ].join('\n')
   });
   const input = execFileSync('tar', ['-cf', '-', 'fixture'], options);
-  execFileSync('docker', ['image', 'import', '-', image], { ...options, input });
+  execFileSync('docker', ['image', 'import', '--change', 'ENV API_KEY_FIXTURE=image-default', '-', image],
+    { ...options, input });
 }
 
 function verify(root) {

@@ -7,7 +7,7 @@ use std::io::Read;
 
 #[test]
 fn env_and_settings_only_include_the_selected_category() {
-    let env = " export AUTH_LOGIN = alice\r\nAUTH_PASSWORD=test\n# API_KEY_NO=skip\nAPI_KEY_TEST=key\nRUNTIME_TOKEN=token\nDEFAULT_USER_TIMEZONE=UTC\nA0_SET_MODEL=demo\nA0_PERSISTENT_RUNTIME_ID=other\n";
+    let env = " export AUTH_LOGIN = alice\r\nAUTH_PASSWORD=test\n# API_KEY_NO=skip\nAPI_KEY_TEST=key\nRUNTIME_TOKEN=token\nDEFAULT_USER_TIMEZONE=UTC\nA0_SET_MODEL=demo\nA0_SET__model_config__chat_model__name=fixture\nA0_PERSISTENT_RUNTIME_ID=other\n";
     assert_eq!(
         filter_env(env, &["auth"]),
         " export AUTH_LOGIN = alice\nAUTH_PASSWORD=test\n"
@@ -19,6 +19,10 @@ fn env_and_settings_only_include_the_selected_category() {
     assert_eq!(
         filter_env(env, &["settings"]),
         "DEFAULT_USER_TIMEZONE=UTC\nA0_SET_MODEL=demo\n"
+    );
+    assert_eq!(
+        filter_env(env, &["providers"]),
+        "A0_SET__model_config__chat_model__name=fixture\n"
     );
     let settings = json!({"version":"v1","auth_login":"alice","auth_password":"test",
         "secrets":"hidden","api_keys":{"demo":"hidden"},"mcp_server_token":"hidden",

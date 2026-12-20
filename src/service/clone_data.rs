@@ -71,14 +71,24 @@ const TREE_GROUPS: &[(&str, &[&str])] = &[
     ("files", &["workdir", "uploads", "downloads", "api"]),
 ];
 
+// Launcher writes these fields into Docker's environment. If the same
+// keys appear in /a0/usr/.env, use the very same category for both copies.
+pub(super) fn launcher_env_category(key: &str) -> Option<&'static str> {
+    match key {
+        "AUTH_LOGIN" | "AUTH_PASSWORD" | "ROOT_PASSWORD" | "RFC_PASSWORD" => Some("auth"),
+        _ if key.starts_with("API_KEY_") => Some("secrets"),
+        _ if key.starts_with("A0_SET__model_config__")
+            && (key.ends_with("__provider") || key.ends_with("__name")) =>
+        {
+            Some("providers")
+        }
+        _ => None,
+    }
+}
+
 fn selected_env(key: &str, categories: &[&str]) -> bool {
-    if categories.contains(&"auth")
-        && matches!(
-            key,
-            "AUTH_LOGIN" | "AUTH_PASSWORD" | "ROOT_PASSWORD" | "RFC_PASSWORD"
-        )
-    {
-        return true;
+    if let Some(category) = launcher_env_category(key) {
+        return categories.contains(&category);
     }
     if categories.contains(&"settings")
         && (matches!(
@@ -199,7 +209,11 @@ impl Transfer<'_> {
         self.op.progress(json!({"message":if credentials{"Copying credentials and settings"}else{"Copying settings"}}));
         for path in ["/a0/usr/.env", "/a0/usr/settings.json"] {
             let is_env = path.ends_with(".env");
-            if is_env && !credentials && !self.categories.contains(&"settings") {
+            if is_env
+                && !credentials
+                && !self.categories.contains(&"settings")
+                && !self.categories.contains(&"providers")
+            {
                 continue;
             }
             let source = self

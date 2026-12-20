@@ -108,6 +108,46 @@ fn clone_env(config: &Value, host: &Value) -> Value {
     Value::Array(env)
 }
 
+// A fresh workspace must not inherit a source bind mounted beneath /a0/usr.
+// A nested mount would bypass category selection and let the clone write
+// directly to the source, even when the user asked for an empty workspace.
+pub(super) fn isolate_clone(options: &mut Value, selected: &[&str]) {
+    let host = &mut options["HostConfig"];
+    let external = |target: &str| !std::path::Path::new(target).starts_with(workspace::TARGET);
+    if let Some(mounts) = host.get_mut("Mounts").and_then(Value::as_array_mut) {
+        mounts.retain(|mount| {
+            external(text(&mount["Target"])) && external(text(&mount["Destination"]))
+        });
+    }
+    if let Some(binds) = host.get_mut("Binds").and_then(Value::as_array_mut) {
+        // Scan from the right past optional flags and leave drive letters intact.
+        binds.retain(|bind| {
+            let target = text(bind)
+                .rsplit(':')
+                .find(|part| part.starts_with('/'))
+                .unwrap_or("");
+            external(target)
+        });
+    }
+
+    // Create also passes credentials and model defaults via Docker, outside
+    // the files filtered by clone_data. Leave unrelated runtime variables alone.
+    if let Some(env) = options.get_mut("Env").and_then(Value::as_array_mut) {
+        for item in env {
+            let Some((key, _)) = text(item).split_once('=') else {
+                continue;
+            };
+            if let Some(category) = clone_data::launcher_env_category(key)
+                && !selected.contains(&category)
+            {
+                // A bare name unsets the variable in Docker. Omitting it can
+                // restore a value inherited from a migration snapshot image.
+                *item = key.into();
+            }
+        }
+    }
+}
+
 fn port_key(key: &str) -> bool {
     key.split_once('/').is_some_and(|(port, proto)| {
         port.parse::<u16>().is_ok_and(|n| n > 0)
@@ -308,6 +348,9 @@ impl Source<'_> {
         };
         let ports = specs::settle_bindings(&requested, &json!({})).await?;
         let mut out = base_options(self.inspect, image, &ports);
+        if !self.migration {
+            isolate_clone(&mut out, self.selected);
+        }
         let (display, base) = if self.migration {
             (self.name.to_string(), format!("a0-inst-{}", self.name))
         } else {
@@ -663,6 +706,89 @@ mod tests {
         assert_eq!(opts["Labels"]["a0.launcher.cloneImageRef"], image);
         let labels = source.labels("repo:latest", &Value::Null, "test");
         assert!(labels.get("a0.launcher.cloneImageRef").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clone_categories_cover_environment_and_never_share_nested_workspace_mounts()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = Service::fixture(temp.path());
+        let (engine, _server) = fixture().await;
+        let inspect = json!({
+            "Config":{"Env":["PATH=/bin","CUSTOM_TOKEN=keep","AUTH_LOGIN=user","AUTH_PASSWORD=x=y",
+                "ROOT_PASSWORD=root","RFC_PASSWORD=rfc","API_KEY_OPENROUTER=key",
+                "A0_SET__model_config__chat_model__provider=openrouter","A0_SET__model_config__chat_model__name=demo"]},
+            "HostConfig":{
+                "Binds":["/source:/a0/usr/chats:rw",r"D:\files:/a0/usr/uploads","/other:/a0/usr2:ro"],
+                "Mounts":[{"Type":"volume","Source":"data","Target":"/a0/usr/plugins/_oauth"},
+                    {"Type":"bind","Source":"/cache","Destination":"/a0/usr/workdir/"},
+                    {"Type":"bind","Source":"/unrelated","Target":"/data"}]
+            }
+        });
+        let mut source = Source {
+            inspect: &inspect,
+            id: "aa",
+            name: "test",
+            selected: &["providers"],
+            migration: false,
+        };
+        let storage = json!({"mode":"named_volume"});
+        let opts = source
+            .options(&app, &engine, "test:latest", &storage)
+            .await?;
+        assert_eq!(
+            opts["Env"],
+            json!([
+                "PATH=/bin",
+                "CUSTOM_TOKEN=keep",
+                "AUTH_LOGIN",
+                "AUTH_PASSWORD",
+                "ROOT_PASSWORD",
+                "RFC_PASSWORD",
+                "API_KEY_OPENROUTER",
+                "A0_SET__model_config__chat_model__provider=openrouter",
+                "A0_SET__model_config__chat_model__name=demo"
+            ])
+        );
+        assert_eq!(opts["HostConfig"]["Binds"], json!(["/other:/a0/usr2:ro"]));
+        let mounts = array(&opts["HostConfig"]["Mounts"]);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0]["Target"], "/data");
+        assert_eq!(mounts[1]["Target"], workspace::TARGET);
+        source.selected = &["auth", "secrets"];
+        let opts = source
+            .options(&app, &engine, "test:latest", &storage)
+            .await?;
+        assert_eq!(
+            opts["Env"],
+            json!([
+                "PATH=/bin",
+                "CUSTOM_TOKEN=keep",
+                "AUTH_LOGIN=user",
+                "AUTH_PASSWORD=x=y",
+                "ROOT_PASSWORD=root",
+                "RFC_PASSWORD=rfc",
+                "API_KEY_OPENROUTER=key",
+                "A0_SET__model_config__chat_model__provider",
+                "A0_SET__model_config__chat_model__name"
+            ])
+        );
+        source.selected = CATEGORIES;
+        let full = source
+            .options(&app, &engine, "test:latest", &storage)
+            .await?;
+        assert_eq!(full["Env"], inspect["Config"]["Env"]);
+        assert_eq!(full["HostConfig"]["Binds"], opts["HostConfig"]["Binds"]);
+        source.migration = true;
+        let migration = source
+            .options(&app, &engine, "test:latest", &storage)
+            .await?;
+        assert_eq!(migration["Env"], inspect["Config"]["Env"]);
+        assert_eq!(
+            migration["HostConfig"]["Binds"],
+            inspect["HostConfig"]["Binds"]
+        );
         Ok(())
     }
 

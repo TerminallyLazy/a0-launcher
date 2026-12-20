@@ -537,7 +537,7 @@ fn clone_view(s: &State, item: &Instance<'_>, h: f32) -> El {
         );
     }
     let description = format!(
-        "Clone “{}” using its current image and free ports. Choose what to copy from /a0/usr. The default includes saved credentials and secrets.",
+        "Clone “{}” with its image and free ports. Choose workspace data and Launcher settings to copy. Logins and secrets are selected by default. Other Docker variables carry over.",
         item.name
     );
     let tools = row()
