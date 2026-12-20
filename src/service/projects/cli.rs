@@ -42,6 +42,7 @@ fn candidates() -> Vec<PathBuf> {
         })
         .into();
     if let Some(dir) = dirs::data_local_dir() {
+        paths.push(dir.join(r"Programs\DockerDesktop\resources\bin\docker.exe"));
         paths.push(dir.join(r"Docker\resources\bin\docker.exe"));
     }
     paths.push(r"C:\ProgramData\DockerDesktop\version-bin\docker.exe".into());
@@ -59,10 +60,44 @@ fn candidates() -> Vec<PathBuf> {
     .into()
 }
 
+// GUI launches often omit Homebrew and Docker Desktop from PATH. Only
+// search absolute PATH entries and the standard Docker install locations.
+pub(in crate::service) async fn credential_helper(name: &str) -> Option<PathBuf> {
+    let bin = format!("docker-credential-{name}");
+    spawn_blocking(move || {
+        on_path(&bin).or_else(|| {
+            let file = format!("{bin}{}", env::consts::EXE_SUFFIX);
+            candidates()
+                .into_iter()
+                .map(|p| p.with_file_name(&file))
+                .find(|p| p.is_absolute() && p.is_file())
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(target_os = "macos")]
+fn managed_docker(data: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data.join("runtime/bin");
+    let path = dir.join("docker");
+    let file = path.symlink_metadata().ok()?;
+    (data.is_absolute()
+        && file.is_file()
+        && file.permissions().mode() & 0o111 != 0
+        && dir.symlink_metadata().ok()?.is_dir()
+        && data.join("runtime").symlink_metadata().ok()?.is_dir())
+    .then_some(path)
+}
+
 impl Service {
     pub(in crate::service) async fn docker_cli(&self) -> Result<PathBuf> {
-        spawn_blocking(|| {
-            ["A0_DOCKER_CLI_PATH", "DOCKER_CLI_PATH"]
+        #[cfg(target_os = "macos")]
+        let data = self.data.clone();
+        spawn_blocking(move || {
+            let installed = ["A0_DOCKER_CLI_PATH", "DOCKER_CLI_PATH"]
                 .into_iter()
                 .filter_map(env::var_os)
                 .map(PathBuf::from)
@@ -72,8 +107,10 @@ impl Service {
                     candidates()
                         .into_iter()
                         .find(|p| p.is_absolute() && p.is_file())
-                })
-                .ok_or_else(|| error("TERMINAL_UNAVAILABLE", NOT_FOUND))
+                });
+            #[cfg(target_os = "macos")]
+            let installed = installed.or_else(|| managed_docker(&data));
+            installed.ok_or_else(|| error("TERMINAL_UNAVAILABLE", NOT_FOUND))
         })
         .await?
     }
@@ -281,4 +318,20 @@ pub(super) fn last_line(output: &str, limit: usize) -> String {
         .chars()
         .take(limit)
         .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn managed_docker_requires_a_regular_executable() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime/bin/docker");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"fixture").unwrap();
+    assert_eq!(managed_docker(dir.path()), None);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(managed_docker(dir.path()).as_ref(), Some(&path));
+    std::fs::rename(&path, path.with_file_name("other")).unwrap();
+    symlink("other", &path).unwrap();
+    assert_eq!(managed_docker(dir.path()), None);
 }

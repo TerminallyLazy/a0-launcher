@@ -13,12 +13,14 @@ fn options(program: &str, connection: Option<&Connection>) -> Result<Value> {
 }
 
 const WRAPPER: &str = r#"$ErrorActionPreference = 'Stop'
-$hasLogin = $env:A0_LAUNCH_WRAPPER -eq $PSCommandPath -and $env:A0_USERNAME -and $env:A0_PASSWORD
-if (-not $hasLogin) {
-    Remove-Item Env:A0_USERNAME,Env:A0_PASSWORD -ErrorAction SilentlyContinue
-}
-Remove-Item Env:A0_LAUNCH_WRAPPER -ErrorAction SilentlyContinue
 try {
+    # Windows can report TEMP using an 8.3 alias and expand it when resolving -File.
+    $hasLogin = ($env:A0_LAUNCH_WRAPPER -and $env:A0_USERNAME -and $env:A0_PASSWORD -and
+        [IO.Path]::GetFullPath($env:A0_LAUNCH_WRAPPER) -eq [IO.Path]::GetFullPath($PSCommandPath))
+    if (-not $hasLogin) {
+        Remove-Item Env:A0_USERNAME,Env:A0_PASSWORD -ErrorAction SilentlyContinue
+    }
+    Remove-Item Env:A0_LAUNCH_WRAPPER -ErrorAction SilentlyContinue
     $job = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($job.host) {
         $env:AGENT_ZERO_HOST = $job.host
@@ -40,7 +42,7 @@ try {
     Remove-Item Env:A0_USERNAME,Env:A0_PASSWORD -ErrorAction SilentlyContinue
 }
 if ($job.host) {
-    if ($code -ne 0) { Write-Host "A0 CLI exited with code $code." }
+    if ($null -ne $code -and $code -ne 0) { Write-Host "A0 CLI exited with code $code." }
     if ($hasLogin) { & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile }
 } else {
     if ($code -eq 0) { Write-Host 'Docker login completed.' }
@@ -189,15 +191,17 @@ mod tests {
         let stub = dir.path().join("fake cli.ps1");
         let cwd = dir.path().join("folder [1]");
         fs::create_dir(&cwd).unwrap();
+        // Check where the CLI actually ran, independent of short vs long path spelling.
+        fs::write(cwd.join("fixture.txt"), "CLI_FIXTURE_OK").unwrap();
         fs::write(&wrapper, WRAPPER).unwrap();
         fs::write(
             &stub,
             r#"
 if ($args.Count -ne 4 -or $args[0] -ne '--host' -or $args[1] -ne $env:EXPECT_HOST) { throw 'host' }
 if ($args[2] -ne '--no-docker-discovery' -or $args[3] -ne '--connect') { throw 'flags' }
-if ($env:AGENT_ZERO_HOST -ne $env:EXPECT_HOST -or $PWD.Path -ne $env:EXPECT_DIR) { throw 'context' }
-if ($env:A0_USERNAME -or $env:A0_PASSWORD) { throw 'stale sign-in' }
-Write-Output 'CLI_FIXTURE_OK'
+if ($env:AGENT_ZERO_HOST -ne $env:EXPECT_HOST) { throw 'host environment' }
+if ($env:A0_USERNAME -or $env:A0_PASSWORD -or $env:A0_LAUNCH_WRAPPER) { throw 'stale sign-in' }
+Write-Output ([IO.File]::ReadAllText([IO.Path]::Combine($PWD.ProviderPath, 'fixture.txt')))
 "#,
         )
         .unwrap();
@@ -222,12 +226,16 @@ Write-Output 'CLI_FIXTURE_OK'
         ])
         .arg(&wrapper)
         .env("EXPECT_HOST", &conn.host)
-        .env("EXPECT_DIR", &conn.directory)
-        .env_remove("A0_LAUNCH_WRAPPER")
+        .env("A0_LAUNCH_WRAPPER", &stub)
         .env("A0_USERNAME", "ambient")
         .env("A0_PASSWORD", "ambient");
         let result = run(&mut cmd, Duration::from_secs(15), 4096).await.unwrap();
-        assert!(result.status.success());
+        assert!(
+            result.status.success(),
+            "Synthetic PowerShell wrapper exited with {}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert!(String::from_utf8_lossy(&result.stdout).contains("CLI_FIXTURE_OK"));
     }
 }

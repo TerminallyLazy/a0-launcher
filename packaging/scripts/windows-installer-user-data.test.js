@@ -13,6 +13,7 @@ const { parseReleaseVersion } = require('./release-version');
 const { PROJECT_ROOT, nsisCompiler } = require('./tooling');
 const { verifyResources, resourceDirectory } = require('./desktop-resources');
 const { name: packageName, version } = require('../../package.json');
+const { resolvePublisher } = require('../../scripts/write-build-info');
 
 const execute = promisify(execFile);
 const hostedFixtures = process.env.A0_RUN_WINDOWS_INSTALLER_FIXTURES === '1';
@@ -174,7 +175,7 @@ test('native setup installs static resources, preserves settings on reinstall an
   const uninstaller = 'Uninstall ' + product + '.exe';
   const options = { windowsHide: true, timeout: useBundle ? 180_000 : 60_000 };
   const { semver, releaseVersion } = parseReleaseVersion(version);
-  const plan = { platform: 'windows', arch: process.arch, version: semver, releaseVersion };
+  const plan = { platform: 'windows', arch: process.arch, version: semver, releaseVersion, githubRepo: resolvePublisher().githubRepo };
   t.after(() => removeFixtureRoot(root));
   if (useBundle) {
     await stageBundle(source, name, plan);

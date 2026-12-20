@@ -1,5 +1,5 @@
 //! One global shortcut per selected, eligible Instance. Prefer Rune, with a
-//! leased GNOME Wayland binding only if the native registration is unavailable.
+//! leased GNOME Wayland binding only if the desktop lacks the GlobalShortcuts portal.
 #[cfg(any(target_os = "linux", test))]
 mod gnome;
 use super::Service;
@@ -62,6 +62,17 @@ impl Service {
         if *state != Registration::Off {
             return true;
         }
+        #[cfg(target_os = "linux")]
+        if self.tag_shortcut.fallback.get() && gnome::missing_portal().await {
+            if !self.closing.is_cancelled() && gnome::register().await {
+                *state = Registration::Gnome;
+                return true;
+            }
+            return false;
+        }
+        if self.closing.is_cancelled() {
+            return false;
+        }
         if self
             .native("tag.shortcut", json!({"enabled":true}))
             .await
@@ -69,14 +80,6 @@ impl Service {
             == Some(json!(true))
         {
             *state = Registration::Rune;
-            return true;
-        }
-        #[cfg(target_os = "linux")]
-        if self.tag_shortcut.fallback.get()
-            && !self.closing.is_cancelled()
-            && gnome::register().await
-        {
-            *state = Registration::Gnome;
             return true;
         }
         false

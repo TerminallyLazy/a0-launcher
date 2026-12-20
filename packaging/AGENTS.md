@@ -18,6 +18,7 @@ workflow in .github/workflows/build.yml.
 - scripts/release-metadata*.js and scripts/release-assets-stage.js merge the
   platform metadata and prepare the exact canonical release manifest.
 - release-asset-filters.yaml selects the public installer files.
+- platforms/macos/entitlements.plist lists hardened runtime access for Developer ID builds.
 - platforms/windows/ owns the NSIS installer, shutdown and recovery helpers,
   and the legacy uninstaller fixture. Keep the disposable installer filename
   product-specific so NSIS rejects compatibility shim risks under /WX.
@@ -41,7 +42,10 @@ modules, service scripts, development tools or links. The resource directory’s
 parent is Contents/Resources on macOS, usr/share/a0-launcher on Linux and
 the executable directory on Windows. Keep src/worker.rs synchronized. Verify
 resources twice, in staging and in the assembled bundle, without starting
-Docker, the A0 CLI or a real user profile.
+Docker, the A0 CLI or a real user profile. Require the dashboard entry point,
+UI framework and Rune sidebar module to be nonempty. Resolve the publisher
+through scripts/write-build-info.js when planning the build. Reject missing
+or stale repository metadata at both verification stages.
 
 Keep public versions short when the patch is zero. For example, v1.11 produces
 1.11 in the packaged package.json and filenames, and 1.11.0 in native platform
@@ -53,6 +57,8 @@ ad hoc signatures by default. Use APPLE_SIGN_IDENTITY for Developer ID and
 APPLE_NOTARY_PROFILE or Rune's notary key environment variables for notarization.
 SKIP_SIGNING=1 selects the ad hoc path. Keep secrets out of TOML, logs and
 receipts. A failed requested signature or notarization must stop the build.
+Pass only audio input and camera entitlements to Developer ID signing. Preserve
+the camera and microphone usage descriptions and system permission prompts.
 
 On Linux, provide appimagetool and a compatible type-2 runtime. CI pins both
 checksums and supplies APPIMAGETOOL and APPIMAGE_RUNTIME_FILE. Rune includes

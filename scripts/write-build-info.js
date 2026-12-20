@@ -3,14 +3,16 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
+const { build: { publish } } = require("../package.json");
 
-const DEFAULT_GITHUB_REPO = "TerminallyLazy/a0-launcher";
-const OUTPUT_FILE = path.join(__dirname, "..", "shell", "build-info.json");
+const PROJECT_ROOT = path.join(__dirname, "..");
+const OUTPUT_FILE = path.join(PROJECT_ROOT, "shell", "build-info.json");
 
-function safeExec(command) {
+function originUrl() {
   try {
-    return execSync(command, {
+    return execFileSync("git", ["config", "--get", "remote.origin.url"], {
+      cwd: PROJECT_ROOT,
       stdio: ["ignore", "pipe", "ignore"],
       encoding: "utf8",
     }).trim();
@@ -20,28 +22,20 @@ function safeExec(command) {
 }
 
 function normalizeOwnerRepo(value) {
-  const raw = (value || "").trim();
-  if (!raw) return "";
+  // Match the owner and repository syntax accepted by the Rust update service.
+  // Never include credentials from an authenticated Git URL in metadata.
+  const raw = (value || "").trim().replace(/\.git$/u, "");
+  const short = raw.replace(/^(?:(?:https?|ssh|git):\/\/)?(?:[^/?#@]+@)?github\.com[/:]/iu, "");
+  return /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/u.test(short) ? short : "";
+}
 
-  // Accept common shorthand forms like "owner/repo.git".
-  const cleaned = raw.endsWith(".git") ? raw.slice(0, -4) : raw;
-
-  // Plain "owner/repo"
-  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleaned)) return cleaned;
-
-  // HTTPS GitHub URL (with or without credentials, with optional .git suffix)
-  // Examples:
-  // - https://github.com/owner/repo.git
-  // - https://x-access-token:***@github.com/owner/repo.git
-  const httpsMatch = cleaned.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (httpsMatch?.[1]) return httpsMatch[1].replace(/\.git$/, "");
-
-  // SSH GitHub URL
-  // Example: git@github.com:owner/repo.git
-  const sshMatch = cleaned.match(/github\.com:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (sshMatch?.[1]) return sshMatch[1].replace(/\.git$/, "");
-
-  return "";
+function resolvePublisher(env = process.env) {
+  const explicit = normalizeOwnerRepo(env.A0_LAUNCHER_GITHUB_REPO) ||
+    normalizeOwnerRepo(env.GITHUB_REPOSITORY);
+  if (explicit) return { githubRepo: explicit, source: "env" };
+  const origin = normalizeOwnerRepo(originUrl());
+  if (origin) return { githubRepo: origin, source: "git" };
+  return { githubRepo: publish.owner + "/" + publish.repo, source: "default" };
 }
 
 function writeBuildInfo(payload) {
@@ -58,28 +52,10 @@ function writeBuildInfo(payload) {
   }
 }
 
-const envRepo =
-  normalizeOwnerRepo(process.env.A0_LAUNCHER_GITHUB_REPO) ||
-  normalizeOwnerRepo(process.env.GITHUB_REPOSITORY);
-
-let githubRepo = envRepo;
-let source = "env";
-
-if (!githubRepo) {
-  const originUrl = safeExec("git config --get remote.origin.url");
-  githubRepo = normalizeOwnerRepo(originUrl);
-  source = githubRepo ? "git" : "default";
+if (require.main === module) {
+  const { githubRepo, source } = resolvePublisher();
+  writeBuildInfo({ githubRepo, source, generatedAt: new Date().toISOString() });
+  process.stdout.write("[build-info] githubRepo=" + githubRepo + " source=" + source + "\n");
 }
 
-if (!githubRepo) githubRepo = DEFAULT_GITHUB_REPO;
-
-const payload = {
-  githubRepo,
-  source,
-  generatedAt: new Date().toISOString(),
-};
-
-writeBuildInfo(payload);
-process.stdout.write(`[build-info] githubRepo=${githubRepo} source=${source}\n`);
-
-
+module.exports = { resolvePublisher };

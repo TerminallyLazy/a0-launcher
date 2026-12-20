@@ -2,7 +2,7 @@ name: Verify Rune launcher
 
 on:
   push:
-    branches: [codex/migrate-to-rune]
+    branches: [main, codex/migrate-to-rune]
   pull_request:
 
 permissions:

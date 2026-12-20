@@ -19,7 +19,7 @@ and release content.
   with RUNE_CPU_FIRST=only. On Linux check the packaged version without a display,
   then run the AppImage in extract-and-run mode under Xvfb.
 - workflows/verify.yml builds and tests the launcher on native Linux, Windows
-  and macOS runners. Migration branch pushes and pull requests receive a
+  and macOS runners. Main and migration branch pushes and pull requests receive a
   read-only token and no signing secrets. Run both NSIS fixtures in a dedicated
   hosted Windows step with disposable identities. Retain the separate smoke
   test of the debug binary.

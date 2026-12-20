@@ -100,6 +100,45 @@ pub(super) fn supported() -> bool {
     std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
         && desktop.to_ascii_lowercase().contains("gnome")
 }
+// Failed or cancelled portal registration is never permission to write
+// desktop settings. Only a complete portal description can prove absence.
+#[cfg(target_os = "linux")]
+fn lacks_shortcuts(xml: &str) -> bool {
+    if xml.contains('\0') {
+        return false;
+    }
+    let Ok(node) = gtk::gio::DBusNodeInfo::for_xml(xml) else {
+        return false;
+    };
+    ["Settings", "OpenURI", "FileChooser"].iter().any(|name| {
+        node.lookup_interface(&format!("org.freedesktop.portal.{name}"))
+            .is_some()
+    }) && node
+        .lookup_interface("org.freedesktop.portal.GlobalShortcuts")
+        .is_none()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn missing_portal() -> bool {
+    use crate::service::{command, run};
+    let result = run(
+        command("gdbus").args([
+            "introspect",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--xml",
+        ]),
+        std::time::Duration::from_secs(2),
+        512 * 1024,
+    )
+    .await;
+    result.is_ok_and(|out| {
+        out.status.success() && std::str::from_utf8(&out.stdout).is_ok_and(lacks_shortcuts)
+    })
+}
 #[cfg(target_os = "linux")]
 async fn setting(args: &[&str]) -> Option<String> {
     use crate::service::{command, run};
@@ -206,6 +245,20 @@ pub(super) async fn register() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn require_proof_the_desktop_lacks_a_shortcut_portal() {
+        let settings = r#"<interface name="org.freedesktop.portal.Settings"/>"#;
+        let shortcuts = r#"<interface name="org.freedesktop.portal.GlobalShortcuts"/>"#;
+        assert!(lacks_shortcuts(&format!("<node>{settings}</node>")));
+        assert!(!lacks_shortcuts(&format!(
+            "<node>{settings}{shortcuts}</node>"
+        )));
+        assert!(!lacks_shortcuts(&format!("<node>{settings}")));
+        assert!(!lacks_shortcuts("<node/>"));
+        assert!(!lacks_shortcuts("Permission denied"));
+    }
+
     #[test]
     fn preserve_other_bindings_and_fail_closed_on_unreadable_lists() {
         assert_eq!(parse("@as []"), Some(vec![]));

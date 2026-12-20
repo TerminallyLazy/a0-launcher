@@ -120,7 +120,8 @@ fn helper_entry(record: &Value, address: &str) -> Option<Value> {
 }
 
 async fn get_helper(helper: &str, address: &str) -> Option<Value> {
-    let mut child = command(format!("docker-credential-{helper}"))
+    let program = crate::service::projects::credential_helper(helper).await?;
+    let mut child = command(program)
         .arg("get")
         .stdin(Stdio::piped())
         .stderr(Stdio::null())

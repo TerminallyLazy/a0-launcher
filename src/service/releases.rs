@@ -77,6 +77,14 @@ fn tag(value: &str) -> Result<String> {
         format!("v{v}")
     })
 }
+fn debug_tag(body: &Value, current: &str) -> Result<String> {
+    match body.get("version") {
+        None => tag(current),
+        Some(Value::String(s)) if s.trim().is_empty() => tag(current),
+        Some(Value::String(s)) => tag(s),
+        _ => bail!("Expected a Launcher version"),
+    }
+}
 async fn get_release(repo: &str, target: &str, explicit: bool) -> Result<Value> {
     let endpoint = if target.is_empty() {
         "latest".to_string()
@@ -93,8 +101,8 @@ async fn get_release(repo: &str, target: &str, explicit: bool) -> Result<Value> 
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "Agent-Zero-Launcher")
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+    ensure!(response.status().is_success());
     let release: Value =
         serde_json::from_slice(&super::read_bounded(response, 1024 * 1024).await?)?;
     let name = text(&release["tag_name"]);
@@ -117,7 +125,7 @@ fn prompt(mode: &str, tag: &str) -> Result<(&'static str, String)> {
         "macos-dmg"=>("Open disk image","Open the verified disk image and quit Launcher? Drag the app into Applications, then open it.".into()),
         "windows-installer"=>("Open installer","Open the installer and quit Launcher? Its GitHub checksum matches. The installer may be unsigned.".into()),
         "linux-appimage"=>("Install and restart","Replace the current AppImage and restart? Its GitHub checksum matches. The AppImage may be unsigned.".into()),
-        "linux-manual"=>("Show AppImage","Show the verified AppImage and quit Launcher? Move it to your preferred folder and run it there.".into()),
+        "linux-manual"=>("Show AppImage","Show the verified AppImage and quit Launcher? The AppImage may be unsigned. Move it to your preferred folder and run it there.".into()),
         _=>bail!("Unknown installation mode")
     })
 }
@@ -246,7 +254,14 @@ impl Service {
         let caps = self.native("updateCapabilities", Value::Null).await?;
         let mode = text(&caps["mode"]);
         let arch = text(&caps["arch"]);
-        let asset = assets::installer(&self.updates.release.borrow(), &self.repo, mode, arch)?;
+        let Ok(asset) = assets::installer(&self.updates.release.borrow(), &self.repo, mode, arch)
+        else {
+            return Ok(self.update_info(
+                "error",
+                "No verifiable download for this platform.",
+                Value::Null,
+            ));
+        };
         let download = assets::stage(&self.data, mode, arch, asset, progress).await?;
         let result = self.ready(&download, None)?;
         *self.updates.staged.borrow_mut() = Some(download);
@@ -363,9 +378,15 @@ impl Service {
             "install-launcher-update" => self.install().await,
             "check-launcher-update" | "launcher-debug-reinstall" => {
                 let force = action == "launcher-debug-reinstall";
-                let raw = text(&body["version"]).trim();
                 let target = if force {
-                    tag(if raw.is_empty() { &self.version } else { raw })?
+                    let Ok(tag) = debug_tag(body, &self.version) else {
+                        return Ok(self.update_info(
+                            "error",
+                            "Enter a Launcher version such as v1.11.",
+                            Value::Null,
+                        ));
+                    };
+                    tag
                 } else {
                     String::new()
                 };
@@ -445,5 +466,29 @@ impl Service {
                 let _ = assets::cleanup(&data, &version, arch);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reinstall_uses_current_version_only_for_missing_or_empty_text() {
+        for body in [json!({}), json!({"version":" "})] {
+            assert_eq!(debug_tag(&body, "1.11.0").unwrap(), "v1.11");
+        }
+        assert_eq!(
+            debug_tag(&json!({"version":"v1.10.2"}), "1.11.0").unwrap(),
+            "v1.10.2"
+        );
+        for value in [json!(null), json!(11), json!("latest"), json!({})] {
+            assert!(debug_tag(&json!({"version":value}), "1.11.0").is_err());
+        }
+        assert!(
+            prompt("linux-manual", "v1.11")
+                .unwrap()
+                .1
+                .contains("unsigned")
+        );
     }
 }

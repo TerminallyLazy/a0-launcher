@@ -14,7 +14,7 @@ docker context show
 echo "$DOCKER_HOST"
 ```
 
-If `DOCKER_HOST` points at an old or missing socket, unset it and refresh the launcher:
+If `DOCKER_HOST` points at an old or missing socket, quit Launcher. Clear the variable in the shell you use to start Launcher, then start it again from that shell. For a graphical launch, remove the stale override from the desktop session first.
 
 ```bash
 unset DOCKER_HOST
@@ -38,7 +38,7 @@ If Docker Desktop is running but the launcher still cannot connect, check that y
 
 ### Windows without Docker Desktop
 
-Local Setup can reuse an ordinary WSL2 distro or prepare Ubuntu with its own Docker Engine. New distro setup downloads Canonical's Ubuntu 24.04 LTS WSL image, verifies its SHA-256 checksum, and imports it through WSL. It does not need Microsoft Store package staging or an interactive Linux-user setup. Existing Docker Desktop installations still use the normal Start Docker Desktop path.
+Local Setup can start an existing Docker Engine in a WSL2 distribution. The Launcher bridge requires Python 3. Automatic Engine installation requires Ubuntu or an Ubuntu-compatible distribution. It installs Python 3 and replaces conflicting Docker, containerd and runc packages with the Docker packages. Review the selected distribution before starting Setup. New distro setup downloads Canonical's Ubuntu 24.04 LTS WSL image, verifies its SHA-256 checksum, and imports it through WSL. It does not need Microsoft Store package staging or an interactive Linux-user setup. Existing Docker Desktop installations still use the normal Start Docker Desktop path.
 
 Imported Ubuntu data lives under `%LOCALAPPDATA%\agent-zero\wsl\Ubuntu`, outside Launcher settings and cache. Launcher uninstall preserves that Linux runtime and its container data. An existing import folder is never overwritten; if Setup reports that folder already exists, preserve it before resolving the incomplete setup.
 
@@ -53,7 +53,7 @@ Docker's private `docker-desktop` and `docker-desktop-data` distros are excluded
 
 ### Linux
 
-On Debian or Ubuntu, the launcher and installer can use the host package manager to install Docker Engine. If Docker was just installed and the launcher says your user cannot access it yet, log out and back in once so group membership is applied.
+On Debian or Ubuntu, choose Runtime Setup in Launcher to install Docker Engine with the host package manager. Opening an AppImage alone leaves system packages unchanged. If Docker was just installed and the launcher says your user cannot access it yet, log out and back in once so group membership is applied.
 
 Useful Linux checks:
 
@@ -79,7 +79,7 @@ When Docker Desktop is not installed, the launcher can use Colima with a dedicat
 ~/.colima/a0/docker.sock
 ```
 
-Homebrew is not required for this launcher-managed path. When `colima`, `limactl`, or `docker` are missing, the launcher installs its own runtime components under its application data directory and starts Colima in user space. It should not ask for an administrator password just to create the `a0` profile.
+Homebrew is not required for this launcher-managed path. When `colima`, `limactl`, or `docker` are missing, the launcher installs its own runtime components under its application data directory and starts Colima in user space. It should not ask for an administrator password just to create the `a0` profile. Docker login and project commands can use this copy of the Docker CLI. Projects that use Compose or Buildx need the corresponding Docker CLI plugin.
 
 If Colima was installed outside the launcher, make sure `colima`, `limactl`, and `docker` are available on `PATH`, then refresh the launcher. To inspect the profile:
 

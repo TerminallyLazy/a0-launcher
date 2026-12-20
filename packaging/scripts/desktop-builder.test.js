@@ -28,6 +28,25 @@ test("plans preserve the public version while packaging only native artifacts", 
   assert.throws(() => resolvePlan("linux", ["--publish"]), /Unknown desktop packaging argument/);
 });
 
+test("only Developer ID builds pass hardened runtime media entitlements to Rune", () => {
+  const env = { APPLE_SIGN_IDENTITY: "Developer ID Application: Fixture", APPLE_NOTARY_PROFILE: "fixture" };
+  const argsFor = (platform, config) => bundleArgs(resolvePlan(platform, ["--app-version=v1.11"], config), "app", "assets");
+  const args = argsFor("macos", env);
+  assert.ok(args.includes("--notarize"));
+  assert.ok(args.some(arg => arg.startsWith("--mic=")));
+  assert.ok(args.some(arg => arg.startsWith("--camera=")));
+  const index = args.indexOf("--entitlements");
+  assert.ok(index >= 0);
+  const plist = fs.readFileSync(args[index + 1], "utf8");
+  assert.deepEqual([...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/gu)].map(m => m[1]).sort(), [
+    "com.apple.security.device.audio-input", "com.apple.security.device.camera"
+  ]);
+  for (const platform of ["windows", "linux"]) assert.ok(!argsFor(platform, env).includes("--entitlements"));
+  const adHoc = argsFor("macos", { ...env, SKIP_SIGNING: "1" });
+  assert.equal(adHoc[adHoc.indexOf("--sign-identity") + 1], "-");
+  assert.ok(!adHoc.includes("--entitlements") && !adHoc.includes("--notarize"));
+});
+
 function checksum(bytes, algorithm) {
   return crypto.createHash(algorithm).update(bytes).digest(algorithm === "sha512" ? "base64" : "hex");
 }
@@ -105,21 +124,32 @@ test("a desktop bundle contains static assets and no interpreter or backend scri
   const { verifyResources } = require("./desktop-resources");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-resources-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const plan = { releaseVersion: "1.11" };
+  const plan = resolvePlan("linux", ["--app-version=v1.11"], {
+    A0_LAUNCHER_GITHUB_REPO: "https://fixture:synthetic@github.com/test/fixture.git",
+    GITHUB_REPOSITORY: "different/launcher"
+  });
+  assert.equal(plan.githubRepo, "test/fixture");
   const write = (file, data) => {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), data);
   };
   write("package.json", JSON.stringify({ name: "a0-launcher", version: plan.releaseVersion }));
-  write("shell/build-info.json", JSON.stringify({ githubRepo: "test/fixture" }));
-  for (const file of ["app/index.html", "shell/assets/icon.png", "LICENSE",
+  const dashboard = ["app/index.html", "app/docker_manager.js", "app/a0ui/js/initFw.js",
+    "app/components/docker-manager/sidebar/rune-dashboard.js"];
+  for (const file of [...dashboard, "shell/assets/icon.png", "LICENSE",
     "shell/a0_tag_overlay.html", "shell/a0_tag_overlay.js", "shell/a0_tag_overlay.css"]) write(file, "fixture");
+  write("shell/build-info.json", JSON.stringify({ githubRepo: "different/launcher" }));
+  assert.throws(() => verifyResources(dir, plan), /update repository does not match/);
+  write("shell/build-info.json", JSON.stringify({ githubRepo: "test/fixture" }));
   verifyResources(dir, plan);
   for (const unexpected of ["node", "node.exe", "shell/main.js", "app/code.node", "app/node_modules"]) {
     write(unexpected, "unexpected");
     assert.throws(() => verifyResources(dir, plan), /Unexpected Launcher resource/);
     fs.unlinkSync(path.join(dir, unexpected));
   }
-  fs.unlinkSync(path.join(dir, "app/index.html"));
-  assert.throws(() => verifyResources(dir, plan), /Missing Launcher resources/);
+  for (const file of dashboard) {
+    fs.unlinkSync(path.join(dir, file));
+    assert.throws(() => verifyResources(dir, plan), /Missing Launcher resources/);
+    write(file, "fixture");
+  }
 });

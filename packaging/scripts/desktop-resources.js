@@ -7,6 +7,13 @@ const path = require("node:path");
 const { PROJECT_ROOT } = require("./tooling");
 const { name, license } = require("../../package.json");
 
+const DASHBOARD_FILES = [
+  "app/index.html",
+  "app/docker_manager.js",
+  "app/a0ui/js/initFw.js",
+  "app/components/docker-manager/sidebar/rune-dashboard.js"
+];
+
 const SHELL_FILES = [
   "shell/assets/icon.png",
   "shell/build-info.json",
@@ -35,7 +42,7 @@ function includeSource(file) {
 }
 
 function verifyResources(directory, plan) {
-  const required = new Set(["app/index.html", ...SHELL_FILES, "package.json", "LICENSE"]);
+  const required = new Set([...DASHBOARD_FILES, ...SHELL_FILES, "package.json", "LICENSE"]);
   for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
     const file = path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join("/");
     const allowed = file.startsWith("app/") || (entry.isDirectory()
@@ -52,7 +59,9 @@ function verifyResources(directory, plan) {
     throw new Error("Invalid Launcher package identity or unexpected runtime dependencies.");
   }
   const build = JSON.parse(fs.readFileSync(path.join(directory, "shell/build-info.json"), "utf8"));
-  if (!build.githubRepo) throw new Error("Missing Launcher repository identity.");
+  if (!plan.githubRepo || build.githubRepo !== plan.githubRepo) {
+    throw new Error("Launcher update repository does not match this build. Run node scripts/write-build-info.js again.");
+  }
 }
 
 function stageResources(directory, plan) {

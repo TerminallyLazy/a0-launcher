@@ -280,11 +280,11 @@ async fn assess_distro(distro: &str, desktop: bool) -> Value {
             return desktop_stopped();
         }
         return json!({"state":"not_provisioned","mode":"wsl_engine","distro":distro,
-            "detail":"Finish local Agent Zero runtime Setup.","manualUrl":ENGINE_GUIDE,"setupActionLabel":"Setup Agent Zero"});
+            "detail":format!("Install Docker Engine and Python 3 in {distro}. Setup replaces conflicting Docker, containerd and runc packages. Automatic installation requires Ubuntu or a compatible distribution."),"manualUrl":ENGINE_GUIDE,"setupActionLabel":"Setup Agent Zero"});
     }
     if !wsl_check(distro, false, "command -v python3 >/dev/null").await {
         return json!({"state":"not_provisioned","mode":"wsl_bridge_dependency","distro":distro,
-            "detail":"Finish local Agent Zero runtime Setup.","manualUrl":ENGINE_GUIDE,"setupActionLabel":"Setup Agent Zero",
+            "detail":format!("Install Python 3 in {distro} so Launcher can connect to Docker Engine."),"manualUrl":ENGINE_GUIDE,"setupActionLabel":"Setup Agent Zero",
             "manualCommand":"sudo apt-get update && sudo apt-get install -y python3"});
     }
     let detail = if wsl_check(

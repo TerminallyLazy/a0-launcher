@@ -410,7 +410,7 @@ impl Service {
                     op.runtime_progress(
                         message,
                         Some(100.),
-                        if mode == "windows_wsl" {
+                        if result["state"] == "needs_followup" {
                             "follow_up"
                         } else {
                             "ready"

@@ -9,6 +9,7 @@ const { RELEASE_FORMATS, installerName, readBundle, writeMetadata } = require(".
 const { stageResources, verifyResources, resourceDirectory } = require("./desktop-resources");
 const { name, build, version: packageVersion } = require("../../package.json");
 const rune = require("../../.rune-pin.json");
+const { resolvePublisher } = require("../../scripts/write-build-info");
 
 const HOSTS = {
   macos: { os: "darwin", icon: "icns", target: "apple-darwin" },
@@ -54,6 +55,7 @@ function resolvePlan(platform, argv, env = process.env) {
   if (notarize && signIdentity === "-") throw new Error("Notarization needs APPLE_SIGN_IDENTITY.");
   return {
     platform, host, arch, dir, dryRun, version, releaseVersion, signIdentity, notarize,
+    githubRepo: resolvePublisher(env).githubRepo,
     formats: dir ? RELEASE_FORMATS[platform].slice(0, 1) : RELEASE_FORMATS[platform],
     output: path.join(PROJECT_ROOT, "dist", "desktop", platform, arch)
   };
@@ -102,6 +104,9 @@ function bundleArgs(plan, binary, resources) {
       "--camera=Use your camera when requested by an Agent Zero Instance.",
       "--usage", "NSAppleEventsUsageDescription=Open Terminal for Agent Zero CLI commands you select."
     );
+    if (plan.signIdentity !== "-") {
+      args.push("--entitlements", path.join(__dirname, "../platforms/macos/entitlements.plist"));
+    }
     if (plan.notarize) args.push("--notarize");
   }
   if (plan.platform === "linux") args.push("--category", "Development");

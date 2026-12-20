@@ -1,6 +1,7 @@
 //! The main Launcher document owns one project capability. Browser input can
 //! name an allowed file in that project, never a directory or an executable.
 mod cli;
+pub(super) use cli::credential_helper;
 mod files;
 mod output;
 #[cfg(test)]
