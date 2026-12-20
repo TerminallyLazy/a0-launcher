@@ -14,7 +14,9 @@ and release content.
   smoke test. Keep credentials, signing setup and uploads in the release workflow.
 - actions/smoke-desktop/action.yml runs npm run test:smoke against a debug
   binary or a packaged launcher. On Windows it also verifies executable
-  version fields. On Linux it runs the extracted AppImage under Xvfb.
+  version fields. On macOS verify the DMG, extract the ZIP and check the
+  app signature. On Linux check the packaged version without a display,
+  then run the AppImage in extract-and-run mode under Xvfb.
 - workflows/verify.yml builds and tests the launcher on native Linux, Windows
   and macOS runners. Migration branch pushes and pull requests receive a
   read-only token and no signing secrets. Run both NSIS fixtures in a dedicated
@@ -24,7 +26,10 @@ and release content.
   pushes to `TerminallyLazy/a0-launcher` branch `codex/migrate-to-rune` also
   runs all six release targets in verify.yml. Match build.yml's matrix. Use the
   checkout's package version, ad hoc macOS signatures and unsigned Windows and
-  Linux packages. Never upload files, create tags or publish from verification.
+  Linux packages. Verify the installed worker under disposable Windows identities
+  on both CPUs. Exercise AppImage replacement and rollback using only temporary
+  copies. Limit the opt-in Docker fixture to a hosted Linux x64 fork job.
+  Never upload files, create tags or publish from verification.
 - workflows/build.yml owns the six-platform release matrix and final upload.
 - workflows/bundle-content.yml produces content.json as a reusable workflow,
   a standalone release task or a manual artifact.

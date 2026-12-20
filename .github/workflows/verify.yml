@@ -99,8 +99,21 @@ jobs:
       - uses: ./.github/actions/package-desktop
         env:
           SKIP_SIGNING: '1'
+          A0_RUN_DOCKER_FIXTURE: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && '1' || '0' }}
         with:
           platform: ${{ matrix.platform }}
           arch: ${{ matrix.arch }}
           version: ${{ needs.bundle-plan.outputs.version }}
           tag: ${{ needs.bundle-plan.outputs.tag }}
+      - name: Verify the packaged AppImage swap and rollback on disposable copies
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          A0_LAUNCHER_APP_VERSION: ${{ needs.bundle-plan.outputs.version }}
+        run: cargo test --locked --release --bin a0-launcher -- --ignored --exact updater::platform::packaged_appimage_upgrade
+      - name: Exercise the installed build with a disposable Windows identity
+        if: runner.os == 'Windows'
+        env:
+          A0_RUN_WINDOWS_INSTALLER_FIXTURES: '1'
+          A0_INSTALLER_BUNDLE: dist/desktop/windows/${{ matrix.arch }}
+        run: node --test packaging/scripts/windows-installer-user-data.test.js

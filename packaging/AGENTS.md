@@ -66,7 +66,7 @@ with the following command.
 
 Check dynamic linking with ldd on the extracted usr/bin/a0-launcher. Keep the
 X11 smoke test because ldd cannot check libraries loaded at runtime. A smoke
-test of the extracted AppRun bypasses FUSE mounting.
+test with APPIMAGE_EXTRACT_AND_RUN=1 exercises the runtime without requiring FUSE mounting. Verify the staged version before swapping and keep rollback tests on temporary copies.
 
 On Windows, build.rs embeds shell/assets/icon.ico and the platform version
 directly in a0-launcher.exe with winresource. Use NSIS 3.13 and the existing
@@ -112,6 +112,9 @@ staging a release. Keep stale source names separate from upload files.
 Exercise the native directory build when changing resources. The dedicated
 hosted Windows CI step runs both the destructive legacy-uninstaller simulation
 and setup, reinstall and uninstall. Pass only fresh fixture GUIDs for identity.
+When A0_INSTALLER_BUNDLE selects this checkout's native Windows package output,
+stage an isolated copy, then smoke the real installed worker after reinstall.
+Keep the release installer and the original bundle unchanged.
 fixture-identity.nsh derives the two test profile names at compile time.
 
 ## Child DOX Index

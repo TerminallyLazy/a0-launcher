@@ -26,6 +26,7 @@ This scope owns:
 - Keep README setup aligned with the Rune revision in `.rune-pin.json`, root npm scripts and CI. Verify the CLI version separately from project pins. Distinguish the native Rune host, Wry webviews and bundled Node worker.
 - Put the isolated `npm run test:smoke` before normal startup. Explain that an absolute profile override changes Launcher state only. Normal launches can maintain the system A0 CLI and use real Docker endpoints.
 - Document credential re-entry and the health-only certificate option against the current UI. Separate fork release checks from backend and CLI sources. Keep historical Windows evidence clearly dated and scoped to its original build.
+- Document the Linux microphone prompt as permission for an entire tab. Distinguish the visible page requirement for starting voice input from the lifetime of an existing grant. Describe signed macOS updates and manual handoff separately.
 - Keep product terms aligned with the app: `Instances`, `Storage volumes`, and `Open UI`.
 
 ## Work Guidance

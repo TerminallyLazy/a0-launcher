@@ -107,7 +107,8 @@ images=("$PWD/dist/desktop/linux/$(node -p 'process.arch')"/*.AppImage)
   trap 'rm -rf -- "$scratch"' EXIT
   (cd "$scratch" && "${images[0]}" --appimage-extract >/dev/null)
   ldd "$scratch/squashfs-root/usr/bin/a0-launcher"
-  npm run test:smoke -- "$scratch/squashfs-root/AppRun"
+  APPIMAGE_EXTRACT_AND_RUN=1 "${images[0]}" --version
+  APPIMAGE_EXTRACT_AND_RUN=1 npm run test:smoke -- "${images[0]}"
 )
 ```
 

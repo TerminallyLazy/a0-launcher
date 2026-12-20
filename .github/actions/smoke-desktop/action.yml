@@ -5,7 +5,7 @@ inputs:
     description: Desktop output directory, or empty for the debug build
     default: ''
   version:
-    description: Windows PE version for a packaged release
+    description: Native version of the packaged release
     default: ''
 runs:
   using: composite
@@ -38,12 +38,24 @@ runs:
       shell: bash
       env:
         BUNDLE: ${{ inputs.bundle }}
+        APP_VERSION: ${{ inputs.version }}
       run: |
         binary=target/debug/a0-launcher
         if [[ -n "$BUNDLE" ]]; then
-          files=("$BUNDLE"/*.app/Contents/MacOS/a0-launcher)
+          # Exercise the actual update ZIP as a separate installed copy.
+          archives=("$BUNDLE"/*.app.zip)
+          disks=("$BUNDLE"/*.dmg)
+          test "${#archives[@]}" -eq 1
+          test "${#disks[@]}" -eq 1
+          hdiutil verify "${disks[0]}"
+          staging="$(mktemp -d "$RUNNER_TEMP/launcher-archive-XXXXXX")"
+          trap 'rm -rf "$staging"' EXIT
+          ditto -x -k "${archives[0]}" "$staging"
+          files=("$staging"/*.app)
           test "${#files[@]}" -eq 1
-          binary="${files[0]}"
+          codesign --verify --deep --strict "${files[0]}"
+          binary="${files[0]}/Contents/MacOS/a0-launcher"
+          test "$("$binary" --version)" = "a0-launcher $APP_VERSION (stable)"
         fi
         test -x "$binary"
         npm run test:smoke -- "$binary"
@@ -53,6 +65,7 @@ runs:
       shell: bash
       env:
         BUNDLE: ${{ inputs.bundle }}
+        APP_VERSION: ${{ inputs.version }}
         GDK_BACKEND: x11
         LIBGL_ALWAYS_SOFTWARE: '1'
         WEBKIT_DISABLE_DMABUF_RENDERER: '1'
@@ -65,7 +78,16 @@ runs:
           trap 'rm -rf "$staging"' EXIT
           (cd "$staging" && "${files[0]}" --appimage-extract >/dev/null)
           ldd "$staging/squashfs-root/usr/bin/a0-launcher"
-          binary="$staging/squashfs-root/AppRun"
+          if [[ "${A0_RUN_DOCKER_FIXTURE:-}" == 1 ]]; then
+            "$staging/squashfs-root/usr/share/a0-launcher/launcher/node" scripts/smoke-docker.js
+          fi
+          # Use the same no-FUSE path as Rune's staged version probe, then
+          # smoke the runtime with its real APPDIR and APPIMAGE environment.
+          binary="${files[0]}"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          banner="$(timeout 90 "$binary" --version)"
+          test "$banner" = "a0-launcher $APP_VERSION (stable)"
+          echo "Verified AppImage version $banner"
         fi
         test -x "$binary"
         dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' npm run test:smoke -- "$binary"

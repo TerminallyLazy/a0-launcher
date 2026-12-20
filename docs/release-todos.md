@@ -2,9 +2,14 @@
 
 This is a checklist for the Rune migration in `TerminallyLazy/a0-launcher`. No Rune release has been published from this branch. The [historical Windows results](#historical-windows-verification-on-2026-10-13) apply to the earlier Electron build.
 
+## Migration verification on 2026-12-20
+
+[The first complete fork run](https://github.com/TerminallyLazy/a0-launcher/actions/runs/50617369310) at `4f7e26d` passed ten jobs. It ran three native development builds and six packaged tests on x64 and ARM64 across macOS, Windows and Linux. Each GUI test used a synthetic login and verified isolated same-origin tabs through detach and reattachment. The Windows x64 job exercised NSIS recovery and reinstall with disposable profiles. That run used the extracted AppImage and Windows directory build. It did not install a signed update or access a real user profile.
+
 ## Source and artifacts
 
 - Review [branch verification](../.github/workflows/verify.yml) separately from [release builds](../.github/workflows/build.yml). Pushes to `codex/migrate-to-rune` run desktop checks without publishing. To exercise all six packaged builds on the fork, include `[verify-bundles]` as a standalone token in the head commit message. This uses the [same packaging action](../.github/actions/package-desktop/action.yml) with ad hoc macOS signatures and no upload or release credentials. A `v*` tag push or explicit release dispatch builds an existing tag on the fork's `main` history.
+- Inspect the packaged tests separately. The Mac jobs open the app extracted from the update ZIP and verify the DMG. Both Windows package jobs reinstall the bundled worker with an isolated test identity. The Linux package jobs check extract-and-run, the version banner, rollback after a simulated relaunch failure and a successful swap in a temporary folder. The Linux x64 job also checks Docker on a hosted runner. Inspect each result before claiming coverage.
 - Confirm the tag, checkout commit, package version, Rune CLI revision and [project pin](../.rune-pin.json). Keep zero-patch public versions short. For example, `v1.11` uses `1.11` in public names and `1.11.0` in platform metadata.
 - Verify the six native build receipts, architecture, worker runtime, licenses, checksums and sizes. Run the [desktop smoke test](running-ui.md#test-without-using-your-profile) against each packaged executable. Keep the receipts with the build evidence.
 - Confirm the eight platform files below, four compatibility indexes and one `content.json` from the same tag. The public release should have 13 required assets. Squirrel, NuGet, Windows x86, DEB and RPM remain outside this release path.
@@ -39,6 +44,7 @@ Use disposable OS accounts and test releases in a controlled repository. A separ
 - Open a local and a remote Instance. Reopen to focus the existing tab, reload, reorder, detach, reattach and close. Check the page stays live while moving and that closing its window ends Host access without stopping the Instance.
 - Confirm legacy encrypted records survive unrelated edits. Test **Re-enter credentials**, **Configure → Re-enter**, removal, unavailable system storage and a changed remote origin. Confirm manual login never prompts to capture a password.
 - Exercise trusted HTTPS, an opted-in unknown issuer for health only, wrong-host and expired certificates. Confirm the webview and authenticated connections still enforce certificate trust.
+- On Linux, try a microphone-only request from a visible trusted page. Check denial, timeout, dismissal on hiding, and closure of the private tab after approval. Verify camera and mixed requests are refused. Confirm native voice prompts separately on macOS and Windows.
 - Verify normal startup CLI maintenance and the transition from **Install A0 CLI** to **Open A0 CLI**. Check working-folder selection and cancellation for local and saved remote targets. Test gateway disconnect, A0 Tag and platform permissions with authorized fixtures.
 
 ## Windows runtime matrix

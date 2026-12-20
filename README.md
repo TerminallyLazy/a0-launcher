@@ -48,6 +48,7 @@ The native [Rune](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7
 
 - **Saved passwords** from the old version stay encrypted and untouched by default. To restore automatic sign-in, open the Instance menu and choose **Re-enter credentials**. Remote Instances also offer **Configure → Re-enter**. Manual sign-in no longer triggers a save prompt.
 - **Remote HTTPS** uses the system webview's certificate checks. The optional unknown-issuer exception applies only to the selected Instance's health check. A healthy status alone cannot establish that sign-in will work.
+- **Linux voice input** needs a visible Instance over HTTPS or loopback. [Microphone consent](docs/faq-integration.md#how-does-microphone-access-work) can cover the entire tab, including embedded content, until it closes.
 - **Launcher updates** come from the repository selected when packaging, normally this fork. Development runs use local content and skip Launcher release checks. Agent Zero Versions and A0 CLI updates have separate sources.
 
 See the [integration FAQ](docs/faq-integration.md) for profile locations, credential storage, permissions and how updates work.

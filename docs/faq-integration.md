@@ -42,6 +42,12 @@ Installing the A0 CLI grants no Host access. Review the folder and permissions f
 
 The Launcher gateway first appeared in [A0 CLI 2.5](https://github.com/agent0ai/a0-connector/releases/tag/v2.5). Computer Use setup requires the separate capability introduced in [2.6](https://github.com/agent0ai/a0-connector/releases/tag/v2.6). Launcher checks what the installed CLI supports. On macOS you may need to grant Accessibility and Screen Recording access for the new executable. Use **Set up browser** to repair Browser support if requested.
 
+## How does microphone access work?
+
+A0 Tag uses the selected Instance's speech feature. The Instance handles the recording and transcription. Launcher receives the resulting text. On macOS, allow microphone access for the Launcher in **System Settings → Privacy & Security → Microphone** if prompted.
+
+On Linux, first select the Instance tab or show its detached page. Use HTTPS or a loopback address such as `localhost`. WebKitGTK asks through a Launcher dialog for microphone access only. Choose **Deny** unless you trust the site and any content it embeds. **Allow for this tab** can let that content use the microphone even while you view another tab. **Close the tab or detached window to end access.** Hiding the page dismisses a pending prompt. The Linux dialog does not authorize camera or screen capture.
+
 ## Where do updates come from?
 
 Packaged Launcher builds check the latest stable GitHub release for the repository recorded at build time. For this fork that is `TerminallyLazy/a0-launcher`. There is no Rune release from this branch. If the fork has no compatible release, the app can use its bundled dashboard.
@@ -52,9 +58,11 @@ Packaged Launcher builds check the latest stable GitHub release for the reposito
 
 For a fork build, `npm run desktop:dist` records the first valid source from `A0_LAUNCHER_GITHUB_REPO`, `GITHUB_REPOSITORY`, Git's `origin` and the default fork. Check the build log before distributing. A normal packaged launch ignores runtime overrides for the Launcher repository and local dashboard. Development runs load local content and skip Launcher release checks. To test other backend sources, set `A0_BACKEND_GITHUB_REPO` or `A0_BACKEND_IMAGE_REPO` before launch.
 
+On macOS, a replaceable Developer ID build requires an update from the same signing team that passes Gatekeeper. If a package fails verification the installed app stays in place. Ad hoc builds open a verified disk image for manual installation. On Linux, writable AppImages check that the replacement runs and reports the correct version before swapping. An extracted installation shows the new AppImage for you to move. On Windows, the installer must match the native CPU.
+
 ## Can I keep working while an update downloads?
 
-Yes. Choose **Continue** to open the dashboard. The header keeps the download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them.
+Yes. Choose **Continue** to open the dashboard. The header keeps the download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them. If the system cannot open an installer, you can try the handoff again. Launcher rechecks the download and asks for confirmation again.
 
 ## How does the desktop integration work?
 
