@@ -274,7 +274,7 @@ fn workspace(s: &State, prefs: &Value) -> El {
         .child(text_row(if exact { "Workspace folder" } else { "Parent folder" },
             form_input(s, prefs, "/storagePreferences/hostRoot", "Workspace folder", "~/agent-zero")))
         .child(if exact {
-            label("Each new Instance will mount this folder directly at /a0/usr and may change its contents.", 13., 500., AMBER).wrap()
+            label("Confirm this folder when creating each Instance. Agent Zero mounts it at /a0/usr and can change its contents.", 13., 500., AMBER).wrap()
         } else {
             note("Each new Instance gets a separate workspace inside this folder.").wrap()
         });

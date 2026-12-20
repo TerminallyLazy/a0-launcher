@@ -32,6 +32,7 @@ pub(super) struct Form {
     storage: Storage,
     root: String,
     folder: Option<String>,
+    use_saved_folder: bool,
     volume: String,
     advanced: bool,
     models: Value,
@@ -75,7 +76,15 @@ impl Form {
             json!({"files":true,"file_write":true,"code_execution":true,"browser":false,
                 "computer_use":!prefs.is_object()})
         };
-        let root = match txt(&data["storagePreferences"]["hostRoot"]).trim() {
+        let location = &data["storagePreferences"];
+        let storage = if location["mode"] == "named_volume" {
+            Storage::Volume
+        } else if location["hostPathMode"] == "exact" {
+            Storage::Folder
+        } else {
+            Storage::PerInstance
+        };
+        let root = match txt(&location["hostRoot"]).trim() {
             "" => "~/agent-zero",
             value => value,
         };
@@ -89,12 +98,18 @@ impl Form {
             scopes,
             browser: txt(&prefs["browserSelection"]).to_owned(),
             fallback: txt(&prefs["folder"]).to_owned(),
+            folder: (storage == Storage::Folder).then(|| root.to_owned()),
+            storage,
             root: root.to_owned(),
             initial_models: models.clone(),
             models,
             ports: "0:80".into(),
             ..Self::default()
         }
+    }
+
+    fn saved_workspace(&self) -> bool {
+        self.storage == Storage::Folder && self.folder.as_ref() == Some(&self.root)
     }
 
     fn folder(&self) -> String {
@@ -184,6 +199,11 @@ impl Form {
                     || folder.chars().any(char::is_control)
                 {
                     return Err("Choose a valid custom workspace folder.".into());
+                }
+                if self.saved_workspace() && !self.use_saved_folder {
+                    return Err(
+                        "Confirm the saved workspace folder or choose another location.".into(),
+                    );
                 }
                 body["hostPathMode"] = "exact".into();
                 body["hostRoot"] = folder.into();
@@ -293,6 +313,7 @@ fn pick_folder(s: &mut State) {
             if volume {
                 form.fallback = path;
             } else {
+                form.use_saved_folder = false;
                 form.folder = Some(path);
                 form.storage = Storage::Folder;
             }
@@ -541,6 +562,35 @@ mod tests {
     }
 
     #[test]
+    fn using_a_saved_exact_workspace_requires_a_visible_choice() {
+        let mut state = State::default();
+        state.ui.data = json!({
+            "storagePreferences":{"hostRoot":"/project/Work","mode":"host_directory","hostPathMode":"exact"},
+            "versions":[{"id":"latest","availability":"installed","category":"official_release"}]
+        });
+        state.ui.versions.form = Form::new(&state.ui.data, "latest", Mode::Create);
+        let mut ui = rune::Runtime::new(
+            state,
+            |s, _| dialog(s, 570.),
+            (570., 800.),
+            rune::Env::new(true, 1.),
+        );
+        ui.frame(0.);
+        let f = &ui.state.ui.versions.form;
+        assert!(!f.advanced);
+        assert_eq!(f.folder(), "/project/Work");
+        assert!(f.body().unwrap_err().contains("Confirm"));
+        assert!(ui.find("create-use-saved-folder").is_some());
+        ui.click("create-use-saved-folder");
+        ui.frame(0.1);
+        let body = ui.state.ui.versions.form.body().unwrap();
+        assert_eq!(body["hostPathMode"], "exact");
+        assert_eq!(body["hostRoot"], "/project/Work");
+        assert_eq!(body["hostAccess"]["folder"], body["hostRoot"]);
+        assert!(!Form::new(&ui.state.ui.data, "latest", Mode::Run).use_saved_folder);
+    }
+
+    #[test]
     fn storage_and_permissions_follow_the_selected_workspace() {
         let data = json!({
             "storagePreferences":{"hostRoot":"/project/","mode":"named_volume"},
@@ -549,6 +599,11 @@ mod tests {
         });
         let mut f = Form::new(&data, "latest", Mode::Create);
         f.name = "Test folder".into();
+        let saved = f.body().unwrap();
+        assert_eq!(saved["storageMode"], "named_volume");
+        assert_eq!(saved["volumeName"], "");
+        assert_eq!(saved["hostAccess"]["folder"], "");
+        f.storage = Storage::PerInstance;
         let body = f.body().unwrap();
         assert_eq!(body["hostAccess"]["folder"], "/project/Test-folder");
         assert_eq!(body["hostAccess"]["masterEnabled"], false);

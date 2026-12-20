@@ -228,6 +228,7 @@ fn workspace(s: &State, w: f32) -> El {
         .child(caption("Workspace storage"))
         .child(
             select("create-storage", mode, choices, true, |s, v| {
+                s.ui.versions.form.use_saved_folder = false;
                 s.ui.versions.form.storage = match v.as_str() {
                     "exact" => Storage::Folder,
                     "named_volume" => Storage::Volume,
@@ -252,6 +253,7 @@ fn workspace(s: &State, w: f32) -> El {
                             "Workspace folder",
                             false,
                             |s, v| {
+                                s.ui.versions.form.use_saved_folder = false;
                                 s.ui.versions.form.folder = Some(v);
                             },
                         )
@@ -352,6 +354,28 @@ pub(in crate::native::versions) fn dialog(s: &State, w: f32) -> El {
         .child(host(s))
         .child(divider())
         .child(advanced(s, w));
+    if f.saved_workspace() {
+        inputs = inputs.child(
+            col()
+                .w_full()
+                .gap(6.)
+                .child(caption("Saved workspace folder"))
+                .child(note(&f.root).selectable(true).wrap_anywhere())
+                .child(toggle(
+                    "create-use-saved-folder",
+                    "Use this folder and allow changes to its existing files",
+                    f.use_saved_folder,
+                    true,
+                    |s, value| s.ui.versions.form.use_saved_folder = value,
+                )),
+        );
+    } else if f.storage == Storage::Volume && !f.advanced {
+        inputs = inputs.child(note(if f.volume.trim().is_empty() {
+            "Docker will create a named volume for this Instance."
+        } else {
+            "This Instance will use the named volume selected in Advanced."
+        }));
+    }
     if f.saving {
         inputs = inputs.inert();
     }
@@ -377,7 +401,7 @@ pub(in crate::native::versions) fn dialog(s: &State, w: f32) -> El {
                 "create-submit",
                 title,
                 Style::Primary,
-                enabled && !f.saving && !s.ui.busy,
+                enabled && !f.saving && !s.ui.busy && (!f.saved_workspace() || f.use_saved_folder),
                 submit,
             )),
     )
