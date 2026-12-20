@@ -107,6 +107,8 @@ fn confirm(c: &Confirmation) -> El {
     )
 }
 
+const NOTICE_HEIGHT: f32 = 70.;
+
 fn notification(n: &Notice) -> El {
     row()
         .w_full()
@@ -118,10 +120,18 @@ fn notification(n: &Notice) -> El {
         .fill(Color::srgb(if n.error { 0x382127 } else { 0x20324a }))
         .radius(8.)
         .child(
-            label(&n.text, 13., 500., if n.error { RED } else { 0xe4ebfa })
+            col()
+                .key("notice-text")
                 .grow(1.)
                 .shrink()
-                .wrap(),
+                // Allow for 8 px inside the notice and 4 px outside on each side.
+                .max_h(NOTICE_HEIGHT - 24.)
+                .scroll(rune::ScrollSpec::default())
+                .child(
+                    label(&n.text, 13., 500., if n.error { RED } else { 0xe4ebfa })
+                        .w_full()
+                        .wrap_anywhere(),
+                ),
         )
         .child(button("close-notice", "Dismiss", Style::Quiet, true, |s| {
             s.ui.notice = None
@@ -227,7 +237,7 @@ pub(crate) fn overlay(s: &State, key: &str, w: f32, h: f32) -> El {
     if has_notice && let Some(n) = &s.ui.notice {
         sheet = sheet.child(row().w_full().px(pad).py(4.).child(notification(n)));
     }
-    let max_h = (height + pad * 2. - if has_notice { 70. } else { 0. }).max(120.);
+    let max_h = (height + pad * 2. - if has_notice { NOTICE_HEIGHT } else { 0. }).max(120.);
     let wrap = col()
         .key(format!("body-{route}"))
         .w_full()
@@ -235,4 +245,38 @@ pub(crate) fn overlay(s: &State, key: &str, w: f32, h: f32) -> El {
         .scroll(rune::ScrollSpec::default())
         .child(col().w_full().padding(pad).child(content));
     overlay.child(sheet.child(wrap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn long_errors_scroll_without_displacing_dismiss_or_sheet_controls() {
+        for in_sheet in [false, true] {
+            let mut state = State::default();
+            if in_sheet {
+                show(&mut state, "settings.new", "New Docker file", 440.);
+            }
+            problem(&mut state, "Download failed.\n".repeat(30));
+            let mut ui = Runtime::new(
+                state,
+                |s, _| el().size(800., 600.).child(overlay(s, MAIN, 800., 600.)),
+                (800., 600.),
+                Env::new(true, 1.),
+            );
+            ui.set_wheel_glide(false);
+            ui.frame(0.);
+            let (x, y) = ui.find("notice-text").unwrap();
+            ui.wheel(x, y, -60.);
+            ui.frame(0.1);
+            assert!(ui.scroll_offset_f64("notice-text").unwrap().1 > 0.);
+            if in_sheet {
+                assert!(ui.find("developer-cancel").unwrap().1 < 600.);
+            }
+            ui.click("close-notice");
+            assert!(ui.state.ui.notice.is_none());
+        }
+    }
 }
