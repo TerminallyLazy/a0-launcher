@@ -1,9 +1,0 @@
-{
-  "name": "@a0-launcher/packaging",
-  "private": true,
-  "description": "Native desktop packaging toolchain for Agent Zero Launcher.",
-  "dependencies": {
-    "electron": "^42.5.1",
-    "electron-builder": "^26.15.6"
-  }
-}

@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { listFiles, readUpdateMetadata, readYamlScalar, serializeUpdateMetadata } = require("./release-metadata");
+const { verifyReleaseInputs } = require("./bundle-receipt");
 
 const FILTERS_PATH = path.join(__dirname, "..", "release-asset-filters.yaml");
 const METADATA_SPECS = [
@@ -408,7 +409,7 @@ function validateCanonicalAssetCoverage(releaseVersion, context, artifactIndex) 
 function writeManifest(context) {
   const manifestPath = path.join(context.outputDir, ".manifest.json");
   const manifest = {
-    staleAssetNames: Array.from(context.staleAssetNames).sort(),
+    staleAssetNames: Array.from(context.staleAssetNames).filter((name) => !context.staged.has(name)).sort(),
     uploadFiles: Array.from(context.staged.values())
       .map((entry) => entry.outputPath)
       .sort()
@@ -424,6 +425,7 @@ function main() {
     throw new Error("Release assets directory does not exist: " + parsed.assetsDir);
   }
 
+  verifyReleaseInputs(parsed.assetsDir, parsed.releaseVersion);
   ensureDirectory(parsed.outputDir);
 
   const artifactIndex = buildArtifactIndex(parsed.assetsDir);

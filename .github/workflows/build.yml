@@ -1,10 +1,9 @@
 name: Build Executables
-run-name: ${{ github.event.inputs.version || github.ref_name }}
+run-name: ${{ inputs.version || github.ref_name }}
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -13,320 +12,202 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: build-executables-${{ github.event.inputs.version || github.ref_name }}
+  group: build-executables-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
-      should_release: ${{ steps.release_gate.outputs.should_release }}
-      release_tag: ${{ steps.release_version.outputs.release_tag }}
-      build_version: ${{ steps.release_version.outputs.build_version }}
-      release_version: ${{ steps.release_version.outputs.release_version }}
-      previous_tag: ${{ steps.release_context.outputs.previous_tag }}
+      release_tag: ${{ steps.release.outputs.tag }}
+      release_commit: ${{ steps.release.outputs.commit }}
+      build_version: ${{ steps.release.outputs.version }}
+      release_version: ${{ steps.release.outputs.public_version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/main
           fetch-depth: 0
-
-      - name: Resolve release version
-        id: release_version
-        shell: bash
+          persist-credentials: false
+      - name: Resolve an existing release tag on main
+        id: release
         env:
-          REQUESTED_RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
+          REQUESTED_TAG: ${{ inputs.version || github.ref_name }}
         run: |
-          release_json="$(node packaging/scripts/release-version.js "$REQUESTED_RELEASE_TAG" --json)"
-          echo "release_tag=$(node -e 'const value = JSON.parse(process.argv[1]); process.stdout.write(value.releaseTag);' "$release_json")" >> "$GITHUB_OUTPUT"
-          echo "build_version=$(node -e 'const value = JSON.parse(process.argv[1]); process.stdout.write(value.semver);' "$release_json")" >> "$GITHUB_OUTPUT"
-          echo "release_version=$(node -e 'const value = JSON.parse(process.argv[1]); process.stdout.write(value.releaseVersion);' "$release_json")" >> "$GITHUB_OUTPUT"
+          release="$(node packaging/scripts/release-version.js "$REQUESTED_TAG" --json)"
+          tag="$(jq -r .releaseTag <<< "$release")"
+          test "$tag" = "v$(jq -r .releaseVersion <<< "$release")"
+          commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          git merge-base --is-ancestor "$commit" HEAD
+          {
+            echo "tag=$tag"
+            echo "commit=$commit"
+            echo "version=$(jq -r .semver <<< "$release")"
+            echo "public_version=$(jq -r .releaseVersion <<< "$release")"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Gate release tag
-        id: release_gate
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ steps.release_version.outputs.release_tag }}
-        run: |
-          git fetch --force origin \
-            "+refs/heads/main:refs/remotes/origin/main" \
-            "+refs/tags/*:refs/tags/*"
-
-          tag_ref="refs/tags/$RELEASE_TAG"
-          if ! git rev-parse --verify --quiet "$tag_ref^{commit}" >/dev/null; then
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping executable release because tag $RELEASE_TAG does not exist." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          tag_commit="$(git rev-parse "$tag_ref^{commit}")"
-          main_commit="$(git rev-parse refs/remotes/origin/main^{commit})"
-
-          if ! git merge-base --is-ancestor "$tag_commit" "$main_commit"; then
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping executable release because tag $RELEASE_TAG is not on origin/main history." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          echo "should_release=true" >> "$GITHUB_OUTPUT"
-
-      - name: Find previous release
-        id: release_context
-        if: steps.release_gate.outputs.should_release == 'true'
-        uses: actions/github-script@v7
-        env:
-          RELEASE_TAG: ${{ steps.release_version.outputs.release_tag }}
-        with:
-          script: |
-            const currentTag = process.env.RELEASE_TAG;
-            const { spawnSync } = require("node:child_process");
-
-            function gitSucceeds(args) {
-              return spawnSync("git", args, { stdio: "ignore" }).status === 0;
-            }
-
-            function tagCommitExists(tagName) {
-              return gitSucceeds(["rev-parse", "--verify", "--quiet", `refs/tags/${tagName}^{commit}`]);
-            }
-
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              per_page: 100
-            });
-
-            const previousRelease = releases.find((release) => {
-              const previousTag = release.tag_name;
-              return (
-                !release.draft &&
-                !release.prerelease &&
-                previousTag !== currentTag &&
-                tagCommitExists(previousTag) &&
-                gitSucceeds([
-                  "merge-base",
-                  "--is-ancestor",
-                  `refs/tags/${previousTag}^{commit}`,
-                  `refs/tags/${currentTag}^{commit}`
-                ])
-              );
-            });
-
-            core.setOutput("previous_tag", previousRelease?.tag_name || "");
-            core.notice(`Building fresh executable artifacts for ${currentTag}.`);
+  content:
+    needs: prepare
+    permissions:
+      contents: write
+    uses: ./.github/workflows/bundle-content.yml
+    with:
+      tag: ${{ needs.prepare.outputs.release_tag }}
+      source_commit: ${{ needs.prepare.outputs.release_commit }}
 
   build:
     needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ${{ matrix.runner }}
-    env:
-      HAS_MACOS_SIGNING_CERT: ${{ (secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSPHRASE != '') && '1' || '' }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - artifact_name: linux-x64
-            arch: x64
-            platform_dir: linux
-            runner: ubuntu-latest
-            script: linux-package.js
-          - artifact_name: linux-arm64
-            arch: arm64
-            platform_dir: linux
-            runner: ubuntu-24.04-arm
-            script: linux-package.js
-          - artifact_name: windows-x64
-            arch: x64
-            platform_dir: windows
-            runner: windows-latest
-            script: windows-package.js
-          - artifact_name: windows-arm64
-            arch: arm64
-            platform_dir: windows
-            runner: windows-11-arm
-            script: windows-package.js
-          - artifact_name: macos-x64
-            arch: x64
-            platform_dir: macos
-            runner: macos-15-intel
-            script: macos-package.js
-          - artifact_name: macos-arm64
-            arch: arm64
-            platform_dir: macos
-            runner: macos-latest
-            script: macos-package.js
+          - { platform: linux, arch: x64, runner: ubuntu-24.04 }
+          - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { platform: windows, arch: x64, runner: windows-2025 }
+          - { platform: windows, arch: arm64, runner: windows-11-arm }
+          - { platform: macos, arch: x64, runner: macos-15-intel }
+          - { platform: macos, arch: arm64, runner: macos-15 }
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v4
+      - name: Check out the verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ needs.prepare.outputs.release_tag }}
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          ref: ${{ needs.prepare.outputs.release_commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            packaging/package-lock.json
+          arch: ${{ matrix.arch }}
 
-      - name: Import macOS signing certificate
-        if: runner.os == 'macOS' && env.HAS_MACOS_SIGNING_CERT == '1'
-        shell: bash
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSPHRASE: ${{ secrets.MACOS_CERT_PASSPHRASE }}
+      - name: Install checksum-pinned AppImage tooling
+        if: runner.os == 'Linux'
+        working-directory: ${{ runner.temp }}
         run: |
-          echo "$MACOS_CERT_P12" | base64 --decode > cert.p12
-          security create-keychain -p "" build.keychain
-          security import cert.p12 -k build.keychain -P "$MACOS_CERT_PASSPHRASE" -T /usr/bin/codesign
-          security list-keychains -s build.keychain login.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "" build.keychain
-          security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain
-          security find-identity -p codesigning -v
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            aarch64)
+              tool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" -o appimagetool
+          curl -fsSL --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" -o runtime
+          echo "$tool_sha  appimagetool" | sha256sum -c -
+          echo "$runtime_sha  runtime" | sha256sum -c -
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract >/dev/null
+          {
+            echo "ARCH=$arch"
+            echo "APPIMAGETOOL=$RUNNER_TEMP/squashfs-root/AppRun"
+            echo "APPIMAGE_RUNTIME_FILE=$RUNNER_TEMP/runtime"
+          } >> "$GITHUB_ENV"
 
-      - name: Install repo dependencies
-        run: npm ci --omit=optional
+      - name: Prepare optional Developer ID and notary credentials
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSPHRASE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -z "$CERT$CERT_PASSWORD" ]]; then
+            echo "SKIP_SIGNING=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          test -n "$CERT"
+          test -n "$CERT_PASSWORD"
+          keychain="$RUNNER_TEMP/launcher.keychain-db"
+          password="$(openssl rand -hex 24)"
+          trap 'rm -f "$RUNNER_TEMP/launcher.p12"' EXIT
+          printf '%s' "$CERT" | base64 --decode > "$RUNNER_TEMP/launcher.p12"
+          security create-keychain -p "$password" "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security import "$RUNNER_TEMP/launcher.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -s "$keychain" login.keychain-db
+          security default-keychain -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          identity="$(security find-identity -p codesigning -v "$keychain" | awk '/"Developer ID Application:/{print $2; exit}')"
+          test -n "$identity"
+          echo "APPLE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          if [[ -n "$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
+            test -n "$APPLE_ID"
+            test -n "$APPLE_PASSWORD"
+            test -n "$APPLE_TEAM_ID"
+            xcrun notarytool store-credentials launcher-notary \
+              --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+            echo "APPLE_NOTARY_PROFILE=launcher-notary" >> "$GITHUB_ENV"
+          fi
 
-      - name: Install packaging dependencies
-        run: npm ci --prefix packaging
-
-      - name: Write build metadata
-        run: node scripts/write-build-info.js
-
-      - name: Build executable artifacts
+      - name: Package the Rune launcher and worker
         env:
           A0_LAUNCHER_APP_VERSION: ${{ needs.prepare.outputs.build_version }}
           A0_LAUNCHER_RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          SKIP_SIGNING: ${{ runner.os == 'macOS' && env.HAS_MACOS_SIGNING_CERT != '1' && '1' || '' }}
-        run: node packaging/scripts/${{ matrix.script }} --arch ${{ matrix.arch }}
+          A0_LAUNCHER_GITHUB_REPO: ${{ github.repository }}
+        run: node packaging/scripts/${{ matrix.platform }}-package.js --arch ${{ matrix.arch }}
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/smoke-desktop
         with:
-          name: ${{ matrix.artifact_name }}
-          path: dist/desktop/${{ matrix.platform_dir }}/
+          bundle: dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}
+          version: ${{ needs.prepare.outputs.build_version }}
+
+      - name: Upload release files and receipts only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.dmg
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.app.zip
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.exe
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.AppImage
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.yml
+            dist/desktop/${{ matrix.platform }}/${{ matrix.arch }}/*.bundle.json
           if-no-files-found: error
 
   publish:
-    needs: [prepare, build]
-    if: needs.prepare.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
+    needs: [prepare, build, content]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ needs.prepare.outputs.release_tag }}
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+          ref: ${{ needs.prepare.outputs.release_commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-assets
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Merge updater metadata
-        run: node packaging/scripts/release-metadata-merge.js release-assets
-
-      - name: Create or update release
-        uses: actions/github-script@v7
+          digest-mismatch: error
+      - name: Verify all six bundles and stage the canonical update files
         env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-        with:
-          script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const tag = process.env.RELEASE_TAG;
-
-            try {
-              const existing = await github.rest.repos.getReleaseByTag({
-                owner,
-                repo,
-                tag,
-              });
-
-              await github.rest.repos.updateRelease({
-                owner,
-                repo,
-                release_id: existing.data.id,
-                tag_name: tag,
-                name: existing.data.name || tag,
-                draft: false,
-                prerelease: false,
-                make_latest: "true",
-              });
-            } catch (error) {
-              if (error.status !== 404) {
-                throw error;
-              }
-
-              await github.rest.repos.createRelease({
-                owner,
-                repo,
-                tag_name: tag,
-                name: tag,
-                draft: false,
-                prerelease: false,
-                generate_release_notes: true,
-                make_latest: "true",
-              });
-            }
-
-      - name: Upload release artifacts
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
         run: |
-          upload_dir="release-upload"
-          node packaging/scripts/release-assets-stage.js release-assets "$upload_dir" "$RELEASE_VERSION"
+          node packaging/scripts/release-metadata-merge.js release-assets
+          node packaging/scripts/release-assets-stage.js release-assets release-upload "$RELEASE_VERSION"
+          test -s release-assets/content-bundle/content.json
 
-          manifest_path="$upload_dir/.manifest.json"
-          if [ ! -f "$manifest_path" ]; then
-            echo "Release upload manifest was not generated." >&2
-            exit 1
+      - name: Publish the tagged release in this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.release_commit }}
+        run: |
+          current="$(gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$RELEASE_TAG" --jq .sha)"
+          test "$current" = "$RELEASE_COMMIT"
+          mapfile -t files < <(jq -r '.uploadFiles[]' release-upload/.manifest.json)
+          test "${#files[@]}" -eq 12
+          files+=(release-assets/content-bundle/content.json)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          else
+            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --title "$RELEASE_TAG" --generate-notes --latest
           fi
-
-          mapfile -t stale_asset_names < <(
-            node -e '
-              const fs = require("node:fs");
-              const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              for (const name of manifest.staleAssetNames || []) {
-                process.stdout.write(String(name) + "\n");
-              }
-            ' "$manifest_path"
-          )
-
-          mapfile -t upload_files < <(
-            node -e '
-              const fs = require("node:fs");
-              const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              for (const filePath of manifest.uploadFiles || []) {
-                process.stdout.write(String(filePath) + "\n");
-              }
-            ' "$manifest_path"
-          )
-
-          if [ "${#upload_files[@]}" -eq 0 ]; then
-            echo "No release artifacts were staged for upload." >&2
-            exit 1
-          fi
-
-          for stale_asset_name in "${stale_asset_names[@]}"; do
-            [ -n "$stale_asset_name" ] || continue
-            gh release delete-asset "$RELEASE_TAG" "$stale_asset_name" --yes >/dev/null 2>&1 || true
-          done
-
-          gh release upload "$RELEASE_TAG" "${upload_files[@]}" --clobber

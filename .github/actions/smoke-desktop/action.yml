@@ -1,0 +1,71 @@
+name: Smoke test Rune desktop
+description: Exercise the native WebViews against an isolated local fixture
+inputs:
+  bundle:
+    description: Desktop output directory, or empty for the debug build
+    default: ''
+  version:
+    description: Windows PE version for a packaged release
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Smoke test the Windows launcher and verify PE metadata
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+        APP_VERSION: ${{ inputs.version }}
+      run: |
+        if ($env:BUNDLE) {
+          $launcher = @(Get-Item "$env:BUNDLE/*/a0-launcher.exe")
+          $version = $env:APP_VERSION
+        } else {
+          $launcher = @(Get-Item 'target/debug/a0-launcher.exe')
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+        }
+        if ($launcher.Count -ne 1) { throw 'Expected one launcher executable.' }
+        $info = $launcher[0].VersionInfo
+        if ($info.ProductName -ne 'Agent Zero Launcher' -or $info.OriginalFilename -ne 'a0-launcher.exe' -or
+            $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+          throw 'Unexpected Windows executable version metadata.'
+        }
+        $binary = $launcher[0].FullName
+        npm run test:smoke -- "$binary"
+
+    - name: Smoke test the macOS launcher
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+      run: |
+        binary=target/debug/a0-launcher
+        if [[ -n "$BUNDLE" ]]; then
+          files=("$BUNDLE"/*.app/Contents/MacOS/a0-launcher)
+          test "${#files[@]}" -eq 1
+          binary="${files[0]}"
+        fi
+        test -x "$binary"
+        npm run test:smoke -- "$binary"
+
+    - name: Smoke test the Linux launcher under X11
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+        GDK_BACKEND: x11
+        LIBGL_ALWAYS_SOFTWARE: '1'
+        WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+      run: |
+        binary=target/debug/a0-launcher
+        if [[ -n "$BUNDLE" ]]; then
+          files=("$GITHUB_WORKSPACE/$BUNDLE"/*.AppImage)
+          test "${#files[@]}" -eq 1
+          staging="$(mktemp -d "$RUNNER_TEMP/launcher-image-XXXXXX")"
+          trap 'rm -rf "$staging"' EXIT
+          (cd "$staging" && "${files[0]}" --appimage-extract >/dev/null)
+          ldd "$staging/squashfs-root/usr/bin/a0-launcher"
+          binary="$staging/squashfs-root/AppRun"
+        fi
+        test -x "$binary"
+        dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' npm run test:smoke -- "$binary"

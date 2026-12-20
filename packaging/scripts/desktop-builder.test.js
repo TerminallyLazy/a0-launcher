@@ -1,0 +1,102 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { resolvePlan, bundleArgs } = require("./desktop-builder");
+const { verifyReleaseInputs, writeMetadata } = require("./bundle-receipt");
+const { readUpdateMetadata } = require("./release-metadata");
+
+test("plans preserve the public version while packaging only native artifacts", () => {
+  const plan = resolvePlan("macos", ["--arch=arm64", "--app-version", "v1.11"], {});
+  assert.equal(plan.version, "1.11.0");
+  assert.equal(plan.releaseVersion, "1.11");
+  const args = bundleArgs(plan, "/path/to/app", "/path/to/worker");
+  assert.equal(args[args.indexOf("--format") + 1], "app,app-zip,dmg");
+  assert.equal(args[args.indexOf("--resource") + 1], "/path/to/worker:launcher");
+  assert.equal(args[args.indexOf("--sign-identity") + 1], "-");
+  assert.throws(() => resolvePlan("macos", [], { NOTARIZE: "1" }), /APPLE_SIGN_IDENTITY/);
+  assert.throws(() => resolvePlan("windows", ["--arch=x64,arm64"]), /native architecture/);
+  assert.throws(() => resolvePlan("windows", ["--app-version", "1.65536.0"]), /65535/);
+  assert.throws(() => resolvePlan("linux", [], {
+    A0_LAUNCHER_APP_VERSION: "1.12.0", A0_LAUNCHER_RELEASE_TAG: "v1.11"
+  }), /must agree/);
+  assert.throws(() => resolvePlan("linux", ["--publish"]), /Unknown desktop packaging argument/);
+});
+
+function checksum(bytes, algorithm) {
+  return crypto.createHash(algorithm).update(bytes).digest(algorithm === "sha512" ? "base64" : "hex");
+}
+
+function makeFixture(root, platform, arch) {
+  const version = "9.8.0";
+  const directory = path.join(root, platform + "-" + arch);
+  fs.mkdirSync(directory, { recursive: true });
+  const target = platform + "-" + (arch === "arm64" ? "aarch64" : "x86_64");
+  const stem = "a0-launcher-" + target;
+  const dirFormat = { macos: "app", windows: "win-dir", linux: "linux-dir" }[platform];
+  const receipt = {
+    schema: 1, app_id: "ai.agent0.launcher", name: "Agent Zero Launcher", executable: "a0-launcher",
+    version, build_version: version, target, signed: platform === "macos", notarized: false,
+    artifacts: [{ format: dirFormat, path: "/build/" + stem, bytes: 128, sha256: null }]
+  };
+  const artifacts = {};
+  function add(format, extension) {
+    const file = stem + extension;
+    const bytes = Buffer.from("synthetic " + file);
+    artifacts[format] = path.join(directory, file);
+    fs.writeFileSync(artifacts[format], bytes);
+    if (format !== "nsis") {
+      receipt.artifacts.push({ format, path: "/build/" + file, bytes: bytes.length, sha256: checksum(bytes, "sha256") });
+    }
+  }
+  if (platform === "macos") {
+    add("app-zip", ".app.zip");
+    add("dmg", ".dmg");
+  } else if (platform === "linux") add("appimage", ".AppImage");
+  else add("nsis", "-setup.exe");
+  fs.writeFileSync(path.join(directory, "a0-launcher.bundle.json"), JSON.stringify(receipt));
+  writeMetadata(directory, artifacts, { platform, arch, version });
+}
+
+test("six Rune receipts stage 8 installers and updates, preserving the four legacy metadata indexes", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "a0-rune-assets-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const input = path.join(root, "input");
+  const output = path.join(root, "output");
+  for (const platform of ["linux", "macos", "windows"]) {
+    for (const arch of ["arm64", "x64"]) makeFixture(input, platform, arch);
+  }
+  execFileSync(process.execPath, [path.join(__dirname, "release-metadata-merge.js"), input]);
+  execFileSync(process.execPath, [path.join(__dirname, "release-assets-stage.js"), input, output, "9.8"]);
+  const { uploadFiles, staleAssetNames } = JSON.parse(fs.readFileSync(path.join(output, ".manifest.json")));
+  assert.equal(uploadFiles.length, 12);
+  assert.ok(uploadFiles.every((file) => !staleAssetNames.includes(path.basename(file))));
+  for (const arch of ["arm64", "x64"]) {
+    for (const extension of ["macos-" + arch + ".dmg", "macos-" + arch + "-update.zip", "windows-" + arch + ".exe", "linux-" + arch + ".AppImage"]) {
+      assert.ok(uploadFiles.includes(path.join(output, "a0-launcher-9.8-" + extension)));
+    }
+  }
+  for (const suffix of ["mac", "windows", "linux", "linux-arm64"]) {
+    const metadata = readUpdateMetadata(path.join(output, "metadata-latest-" + suffix + ".yml"));
+    assert.equal(metadata.version, "9.8.0");
+    assert.equal(metadata.files.length, suffix.startsWith("linux") ? 1 : 2);
+    for (const record of metadata.files) {
+      const bytes = fs.readFileSync(path.join(output, record.url));
+      assert.equal(record.sha512, checksum(bytes, "sha512"));
+      assert.equal(Number(record.size), bytes.length);
+    }
+  }
+
+  const setup = path.join(input, "windows-arm64", "a0-launcher-windows-aarch64-setup.exe");
+  const original = fs.readFileSync(setup);
+  fs.writeFileSync(setup, Buffer.alloc(original.length));
+  assert.throws(() => verifyReleaseInputs(input, "9.8"), /Updater metadata does not match/);
+  fs.writeFileSync(setup, original);
+  fs.appendFileSync(path.join(input, "macos-x64", "a0-launcher-macos-x86_64.dmg"), "tampered");
+  assert.throws(() => verifyReleaseInputs(input, "9.8"), /checksum or size mismatch/);
+});

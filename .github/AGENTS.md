@@ -2,49 +2,64 @@
 
 ## Purpose
 
-`.github/` owns repository automation for release builds and renderer content bundling.
-
-Workflow changes can alter what users download, what the app displays as its version, and what content non-local launcher runs load.
+This directory owns native application verification, tagged executable builds
+and release content.
 
 ## Ownership
 
-This scope owns:
+- actions/setup-desktop/action.yml installs Node 24, platform prerequisites and
+  the Rune CLI from the same revision as the root Cargo project.
+- actions/smoke-desktop/action.yml runs npm run test:smoke against a debug
+  binary or a packaged launcher. On Windows it also verifies executable
+  version fields. On Linux it runs the extracted AppImage under Xvfb.
+- workflows/verify.yml builds and tests the launcher on native Linux, Windows
+  and macOS runners. Migration branch pushes and pull requests receive a
+  read-only token and no signing secrets. Run both NSIS fixtures in a dedicated
+  hosted Windows step with disposable identities. Retain the separate smoke
+  test of the debug binary.
+- workflows/build.yml owns the six-platform release matrix and final upload.
+- workflows/bundle-content.yml produces content.json as a reusable workflow,
+  a standalone release task or a manual artifact.
 
-- `workflows/build.yml`: updater-capable executable builds for GitHub Releases and manual workflow dispatch.
-- `workflows/bundle-content.yml`: `app/` static content bundling into `content.json` for GitHub Releases or manual artifacts.
+## Local contracts
 
-## Local Contracts
+Only a v* tag push or explicit release dispatch starts executable publishing.
+Resolve the tag to an existing commit on main. Check out that exact commit in
+all jobs, confirm it again before publishing and always target the current
+GitHub repository. A branch push must never publish a release.
 
-- Release executable builds are driven by `v*` tag pushes or manual workflow input.
-- Tags without a patch segment, such as `v1.1`, are the public release shape. They are normalized to full semver build versions such as `1.1.0` only where Electron tooling or updater comparisons require it; public release asset names keep the shorter `1.1` version.
-- Build jobs pass `A0_LAUNCHER_APP_VERSION` and `A0_LAUNCHER_RELEASE_TAG` into the packaging scripts so generated Electron packages use the selected release version without mutating the checked-out tag.
-- Keep the checked-in `package.json` version aligned with the current two-segment release line because local runs and fallback paths use it directly.
-- Build every release from the tagged source. Do not relabel or reuse executable assets from older releases.
-- Executable artifact names should remain predictable: `a0-launcher-<release-version>-<platform>-<arch>...`.
-- Release artifacts are macOS x64/arm64 DMG plus updater ZIP, Windows x64/arm64 NSIS setup EXE, Linux x64/arm64 AppImage, and updater metadata files: `metadata-latest-windows.yml`, `metadata-latest-mac.yml`, `metadata-latest-linux.yml`, and `metadata-latest-linux-arm64.yml`.
-- Do not publish Linux DEB/RPM or Windows Squirrel/NuGet artifacts unless the product decision changes.
-- Content bundling checks out the release tag, walks `app/`, and uploads `content.json` to the same release. Manual dispatch with a tag also uploads to that release; manual dispatch without a tag only stores the workflow artifact.
-- `content.json` file entries use `{ encoding, data }`, with `utf8` for text files and `base64` for binary assets. Keep this in sync with `/shell/main.js` content extraction.
-- If a release tag is moved after publishing, manually confirm whether workflow reruns or release asset refreshes are needed; moving the ref alone does not guarantee all old assets were rebuilt.
+Keep a short public version such as v1.11 with semver 1.11.0 for platform
+metadata. Set A0_LAUNCHER_APP_VERSION and A0_LAUNCHER_RELEASE_TAG without
+changing the checkout. Build fresh macOS DMG and updater ZIP, Windows NSIS EXE
+and Linux AppImage files for x64 and arm64. Keep the four legacy update indexes.
+Retain the Rune bundle receipts in CI. Verify artifact transfers, versions and
+hashes before publishing the canonical names from packaging/AGENTS.md.
 
-## Work Guidance
+Keep build jobs read-only. Restrict signing secrets to the macOS keychain setup
+step. Supply platform tools with pinned versions and verified digests. Keep
+shell commands free of interpolated user input and generated secrets.
 
-- Keep workflow permissions as narrow as practical.
-- Preserve separate executable-build and content-bundle workflows unless a task explicitly asks to merge them.
-- Do not add secrets to logs or generated artifacts.
-- Use repository variables and explicit workflow inputs over hardcoded forks when a workflow must support forks.
-- When version or tag semantics change, update `/AGENTS.md` and this file in the same session.
+The content job packages app/ from the same source commit. Exclude hidden
+files, tests and AGENTS.md. Reject symlinks. Use the release_tag property and
+UTF-8 or base64 file entries expected by shell/content.js. Check the required
+files, 4096-entry limit and 48 MiB download limit. Pass the result to
+the release job for one upload with the desktop artifacts. GitHub suppresses
+automatic release events created with the workflow token. Keep the explicit
+reusable workflow call. A standalone manual dispatch with a tag refreshes
+content on that release. An empty tag only uploads a workflow artifact.
+
+When version or release contracts change, update the root and affected
+packaging documentation. Verify actual release artifacts after moving tags.
 
 ## Verification
 
-Workflow YAML has no local test contract. For small edits, run:
+    actionlint .github/workflows/*.yml
+    node --test packaging/scripts/*.test.js
+    git diff --check
 
-```bash
-git diff --check
-```
-
-For release-affecting edits, inspect the relevant workflow path and document any manual GitHub Actions verification in the final response.
+Inspect changes to the composite actions as well. Distinguish local validation
+from completed GitHub Actions runs, signed builds and installer acceptance.
 
 ## Child DOX Index
 
-No child `AGENTS.md` files exist in this scope.
+No child AGENTS.md files exist in this scope.

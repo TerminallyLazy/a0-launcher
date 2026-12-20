@@ -1,31 +1,62 @@
 name: Bundle Content
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      source_commit:
+        type: string
+        required: true
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to bundle (leave empty for latest)'
+        description: 'Tag to bundle (leave empty for a main branch artifact)'
         required: false
         type: string
 
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
 jobs:
   bundle:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    runs-on: ubuntu-24.04
 
     steps:
+      - name: Select only a version tag or main
+        id: source
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          elif [[ "$RELEASE_TAG" =~ ^v[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            exit 1
+          fi
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.event.release.tag_name || 'main' }}
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+
+      - name: Check the tag still points at the executable source
+        if: inputs.source_commit != ''
+        env:
+          RELEASE_COMMIT: ${{ inputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: 24.24.0
+          package-manager-cache: false
 
       - name: Bundle app content to JSON
         run: |
@@ -58,6 +89,8 @@ jobs:
             for (const entry of entries) {
               const fullPath = path.join(dir, entry.name);
               const relativePath = path.relative(baseDir, fullPath);
+              if (entry.name.startsWith('.') || entry.name === 'AGENTS.md' || /\.test\.[cm]?js$/u.test(entry.name)) continue;
+              if (entry.isSymbolicLink()) throw new Error('Refusing content symlink: ' + relativePath);
 
               if (entry.isDirectory()) {
                 Object.assign(files, getAllFiles(fullPath, baseDir));
@@ -75,32 +108,43 @@ jobs:
           }
 
           const files = getAllFiles(APP_DIR);
+          if (!files['index.html'] || !files['docker_manager.js']) throw new Error('Missing required Launcher content.');
           const bundle = {
+            release_tag: process.env.RELEASE_TAG || undefined,
             bundled_at: new Date().toISOString(),
             file_count: Object.keys(files).length,
             files: files
           };
 
-          fs.writeFileSync(OUTPUT_FILE, JSON.stringify(bundle, null, 2), 'utf8');
+          const json = JSON.stringify(bundle, null, 2);
+          if (bundle.file_count > 4096 || Buffer.byteLength(json) > 48 * 1024 * 1024) {
+            throw new Error('Bundle exceeds Launcher content limits.');
+          }
+          fs.writeFileSync(OUTPUT_FILE, json, 'utf8');
           console.log(`Bundled ${bundle.file_count} files into ${OUTPUT_FILE}`);
           EOF
 
-      - name: Upload content.json to release
-        if: github.event_name == 'release' || github.event.inputs.tag != ''
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
-        run: |
-          if [ -z "$RELEASE_TAG" ]; then
-            echo "No release tag was provided for content upload." >&2
-            exit 1
-          fi
-
-          gh release upload "$RELEASE_TAG" content.json --clobber
-
-      - name: Upload artifact (for manual runs)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+      - name: Upload content artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: content-bundle
           path: content.json
+          if-no-files-found: error
+
+  # A reusable build hands content to its caller for the same release upload.
+  publish:
+    if: inputs.source_commit == '' && (github.event_name == 'release' || inputs.tag != '')
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: content-bundle
+          digest-mismatch: error
+      - name: Upload content to the selected release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$RELEASE_TAG" content.json --clobber

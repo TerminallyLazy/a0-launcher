@@ -1,0 +1,47 @@
+name: Verify Rune launcher
+
+on:
+  push:
+    branches: [codex/migrate-to-rune]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-rune-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: macos-15
+            arch: arm64
+          - runner: windows-2025
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Build the native launcher
+        run: cargo build --locked --bin a0-launcher
+      - name: Test the native launcher
+        run: cargo test --locked
+      - name: Test the worker, renderer and packaging
+        run: npm test
+      - name: Exercise disposable Windows setup, upgrade, recovery and uninstall
+        if: runner.os == 'Windows'
+        env:
+          A0_RUN_WINDOWS_INSTALLER_FIXTURES: '1'
+        run: node --test packaging/scripts/windows-installer-user-data.test.js
+      - uses: ./.github/actions/smoke-desktop

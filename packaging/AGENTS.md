@@ -2,77 +2,117 @@
 
 ## Purpose
 
-`packaging/` owns the updater-capable desktop packaging toolchain. It mirrors the Space Agent release shape: electron-builder creates platform artifacts and update metadata, then release staging rewrites those artifacts into canonical GitHub Release asset names.
+The packaging scripts build a Rune desktop launcher and its private Node worker.
+They produce local artifacts only. GitHub Release upload belongs to the tagged
+workflow in .github/workflows/build.yml.
 
 ## Ownership
 
-This scope owns:
+- scripts/desktop-builder.js validates the native toolchain, compiles the locked
+  Cargo target, invokes Rune, then runs the platform installer tools.
+- scripts/tooling.js locates official Node.js and NSIS distributions.
+- scripts/worker-resources.js stages the worker and its production dependencies.
+- scripts/bundle-receipt.js verifies Rune receipts and generates update metadata.
+- scripts/host-package.js and the platform entry points own the local CLI.
+- scripts/release-version.js normalizes release tags.
+- scripts/release-metadata*.js and scripts/release-assets-stage.js merge the
+  platform metadata and prepare the exact canonical release manifest.
+- release-asset-filters.yaml selects the public installer files.
+- platforms/macos/ owns the signed interpreter entitlements.
+- platforms/windows/ owns the NSIS installer, shutdown and recovery helpers,
+  and the legacy uninstaller fixture.
 
-- `package.json` and `package-lock.json`: packaging-only Electron and electron-builder dependencies.
-- `release-asset-filters.yaml`: public installer asset selection before upload.
-- `platforms/windows/installer.nsh`: Windows NSIS installer diagnostics, running-app shutdown hardening, legacy-upgrade user-data preservation, and first-run launch behavior.
-- `platforms/windows/installer-user-data-fixture.nsi` and `scripts/windows-installer-user-data.test.js`: native NSIS regression fixture with an isolated data directory and registry key; never target the normal Launcher profile.
-- `scripts/desktop-builder.js`: platform/arch packaging orchestration and electron-builder config shaping.
-- `scripts/*-package.js` and `scripts/host-package.js`: local platform entry points for desktop packaging.
-- `scripts/release-version.js`: `v*` tag parsing and semver normalization.
-- `scripts/release-metadata*.js`: updater metadata parsing, merging, and serialization.
-- `scripts/release-assets-stage.js`: canonical release asset naming, stale asset manifest generation, and updater metadata rewriting.
+## Local contracts
 
-## Local Contracts
+Read identity and release metadata from the root package.json. Use the root
+Cargo.lock, rust-toolchain.toml and .rune-pin.json. The official Node 24
+distribution and its LICENSE are required. Build on the matching host OS and
+CPU. The supported architectures are x64 and arm64. A dry run can inspect
+another architecture without starting a build.
 
-- Packaging dependencies are installed with:
+    npm run desktop:dir
+    npm run desktop:dist
+    npm run desktop:dist:linux -- --dry-run --arch x64
 
-```bash
-npm install --prefix packaging
-```
+Keep output in dist/desktop/<platform>/<arch>/. Install production dependencies
+from the root lockfile in a fresh staging directory without scripts, optional
+add-ons, development tools or .bin links. Bundle the interpreter, licenses,
+package.json, node_modules, app and shell together in the launcher directory.
+Its parent is Contents/Resources on macOS, usr/share/a0-launcher on Linux and
+the executable directory on Windows. Keep src/worker.rs synchronized. Validate
+bundled imports without starting Docker, the A0 CLI or a real user profile.
 
-- The root package owns product metadata. Packaging scripts read the root `package.json` `build` config and do not carry a second product identity.
-- Packaging scripts must not publish directly. GitHub Release upload is owned by `.github/workflows/build.yml`.
-- Keep electron-builder at 26.15.6 or newer within v26. Earlier releases can produce NSIS app archives whose executable filters the install-time extractor silently skips, leaving Windows installs without the launcher executable and Electron runtime DLLs.
-- NSIS uses electron-builder's `deleteAppDataOnUninstall` option to remove the Launcher-owned `%APPDATA%\\a0-launcher` directory on ordinary uninstall, including saved preferences, remote Instances, credentials, and cached content. Upgrade/reinstall uninstalls must preserve that data; never delete it unconditionally from `customUnInstall`.
-- Released legacy uninstallers can still delete settings during an upgrade. After closing app processes and before invoking a registered prior uninstaller, rename user data to the same-volume `a0-launcher-installer-backup` sibling. Restore it before first launch, on installation failure, or on the next installer attempt after interruption. Remove only the old uninstaller's known log placeholder; never recursively remove conflicting profile data. If restoration conflicts, preserve both folders and stop with recovery guidance.
-- Use `A0_LAUNCHER_APP_VERSION` and `A0_LAUNCHER_RELEASE_TAG` for CI-provided release versions. Two-segment tags such as `v1.11` are the public release shape; build them as semver `1.11.0` where tooling requires it, but stage public assets with release version `1.11`.
-- Canonical public/updater asset names are:
+Keep public versions short when the patch is zero. For example, v1.11 produces
+1.11 in the packaged package.json and filenames, and 1.11.0 in native platform
+metadata and update indexes. A0_LAUNCHER_APP_VERSION and A0_LAUNCHER_RELEASE_TAG
+come from the tagged source. Leave the checkout unchanged.
 
-```text
-a0-launcher-<release-version>-macos-<arch>.dmg
-a0-launcher-<release-version>-macos-<arch>-update.zip
-a0-launcher-<release-version>-windows-<arch>.exe
-a0-launcher-<release-version>-linux-<arch>.AppImage
-```
+On macOS, sign the interpreter before assembling the app. Local builds use
+ad hoc signatures by default. Use APPLE_SIGN_IDENTITY for Developer ID and
+APPLE_NOTARY_PROFILE or Rune's notary key environment variables for notarization.
+SKIP_SIGNING=1 selects the ad hoc path. Keep secrets out of TOML, logs and
+receipts. A failed requested signature or notarization must stop the build.
 
-- Keep metadata filenames stable for electron-updater:
+On Linux, provide appimagetool and a compatible type-2 runtime. CI pins both
+checksums and supplies APPIMAGETOOL and APPIMAGE_RUNTIME_FILE. Rune includes
+the executable and resources in the AppImage. The host supplies glibc, GTK3,
+WebKitGTK 4.1, an X11 or XWayland display and graphics libraries. Release builds
+target Ubuntu 24.04. A typical Ubuntu 24.04 desktop can install dependencies
+with the following command.
 
-```text
-metadata-latest-windows.yml
-metadata-latest-mac.yml
-metadata-latest-linux.yml
-metadata-latest-linux-arm64.yml
-```
+    sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libxkbcommon0 \
+      libxkbcommon-x11-0 libwayland-client0 libxcb1 libvulkan1 mesa-vulkan-drivers
 
-## Work Guidance
+Check dynamic linking with ldd on the extracted usr/bin/a0-launcher. Keep the
+X11 smoke test because ldd cannot check libraries loaded at runtime. A smoke
+test of the extracted AppRun bypasses FUSE mounting.
 
-- Prefer small, deterministic Node scripts over shell-heavy release logic.
-- Keep staging idempotent: generated manifests should list stale source names and exact upload files.
-- Do not add signing secrets or credentials to scripts, logs, or generated metadata.
-- Keep output under `dist/desktop/` or explicit caller-provided staging directories.
+On Windows, build.rs embeds shell/assets/icon.ico and the platform version
+directly in a0-launcher.exe with winresource. Use NSIS 3.13 and the existing
+per-user GUID. MAKENSIS can override the compiler location.
+Only stop processes whose full executable path belongs to the installation.
+Close them before preserving settings. Legacy uninstallers can remove both
+%APPDATA%\a0-launcher and %APPDATA%\Agent Zero Launcher, even on upgrades.
+Before running the previous uninstaller, rename each existing directory to
+its own same-volume sibling with the suffix -installer-backup. Restore each
+before launch, after failure or on the next attempt after an interruption.
+Remove only the known legacy installer log placeholder in a0-launcher.
+On conflict, preserve the new directory and its backup, restore the other
+profile if possible and stop installation. Ordinary uninstall removes
+a0-launcher and any Agent Zero Launcher profile identified by
+docker_manager/state.json. Keep both profile names unique to each installer
+test and never target normal user data.
+
+## Release files
+
+    a0-launcher-<release-version>-macos-<arch>.dmg
+    a0-launcher-<release-version>-macos-<arch>-update.zip
+    a0-launcher-<release-version>-windows-<arch>.exe
+    a0-launcher-<release-version>-linux-<arch>.AppImage
+
+Keep the four legacy SHA-512 indexes so existing clients can discover the new
+packages. The native updater reads verified GitHub asset digests.
+
+    metadata-latest-windows.yml
+    metadata-latest-mac.yml
+    metadata-latest-linux.yml
+    metadata-latest-linux-arm64.yml
+
+Check all six build receipts, versions, payload sizes and checksums before
+staging a release. Keep stale source names separate from upload files.
 
 ## Verification
 
-After packaging-script changes, run:
+    for file in packaging/scripts/*.js; do node --check "$file"; done
+    node --test packaging/scripts/*.test.js
+    node packaging/scripts/linux-package.js --dry-run --arch x64
+    git diff --check
 
-```bash
-node --check packaging/scripts/tooling.js
-node --check packaging/scripts/release-version.js
-node --check packaging/scripts/desktop-builder.js
-node --check packaging/scripts/release-metadata.js
-node --check packaging/scripts/release-metadata-merge.js
-node --check packaging/scripts/release-assets-stage.js
-node --test packaging/scripts/windows-installer-user-data.test.js
-node packaging/scripts/linux-package.js --dry-run --arch x64
-git diff --check
-```
+Exercise the native directory build when changing resources. The dedicated
+hosted Windows CI step runs both the destructive legacy-uninstaller simulation
+and setup, reinstall and uninstall. Pass only fresh fixture GUIDs for identity.
+fixture-identity.nsh derives the two test profile names at compile time.
 
 ## Child DOX Index
 
-No child `AGENTS.md` files exist in this scope.
+No child AGENTS.md files exist in this scope.

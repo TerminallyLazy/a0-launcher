@@ -1,0 +1,56 @@
+name: Set up Rune desktop
+description: Install the native launcher build dependencies for this runner
+inputs:
+  arch:
+    description: Native Node architecture (x64 or arm64)
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24.24.0
+        architecture: ${{ inputs.arch }}
+        package-manager-cache: false
+
+    - name: Install Linux WebKitGTK and Rune prerequisites
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev libwayland-dev \
+          libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers desktop-file-utils \
+          squashfs-tools dbus-daemon xvfb xauth
+
+    - name: Install NSIS for the current runner
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $zip = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+        curl.exe --fail --retry 3 --location 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip' --output $zip
+        if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
+          throw 'Invalid NSIS archive checksum.'
+        }
+        Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
+        "MAKENSIS=$(Join-Path $env:RUNNER_TEMP 'nsis-3.13\Bin\makensis.exe')" >> $env:GITHUB_ENV
+        if ($env:RUNNER_ARCH -eq 'ARM64') {
+          rustup set default-host aarch64-pc-windows-msvc
+        }
+
+    - name: Install the pinned CLI and check the Rune lockfile
+      shell: bash
+      run: |
+        rustc -vV
+        revision="$(node -p "require('./.rune-pin.json').rev")"
+        cargo install --locked --git https://github.com/anomalyco/rune --rev "$revision" rune-cli
+        rune --version | grep -F "${revision:0:12}"
+        rune pins check
+
+    - name: Install worker dependencies and write fork metadata
+      shell: bash
+      env:
+        A0_LAUNCHER_GITHUB_REPO: ${{ github.repository }}
+      run: |
+        npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+        node scripts/write-build-info.js
