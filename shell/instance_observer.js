@@ -81,7 +81,19 @@ function observeInstance(origin, eventKey, isMac) {
   const listen = window.addEventListener.bind(window);
   const icons = new MutationObserver(favicon);
   let readySent = false;
+  let wordmarkStyle;
   function ready() {
+    // WKWebView clips the final O of the expanded SVG mask at fractional
+    // heights. Fit it to whole CSS pixels, including after splash replacement.
+    if (isMac && document.head && !wordmarkStyle?.isConnected) {
+      wordmarkStyle = document.createElement('style');
+      wordmarkStyle.textContent = `
+        #sidebar-header-panel #logo-bar .logo-container > #a0-logo.logo-expanded {
+          height: 27px;
+          height: round(up, 100%, 1px);
+        }`;
+      document.head.append(wordmarkStyle);
+    }
     if (!readySent) {
       readySent = true;
       notify('ready');

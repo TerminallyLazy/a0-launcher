@@ -2,7 +2,7 @@
 
 ## Ownership
 
-- `instance_observer.js` is embedded in the isolated Agent Zero Instance browser. Send only bounded navigation, title, favicon and keyboard observations, and results of correlated host requests. Restore listeners after Agent Zero replaces its splash document. A page must never obtain a Launcher API, generic IPC channel or system access.
+- `instance_observer.js` is embedded in the isolated Agent Zero Instance browser. Send only bounded navigation, title, favicon and keyboard observations, and results of correlated host requests. Restore listeners after Agent Zero replaces its splash document. On macOS round only the expanded Agent Zero sidebar mask to a whole CSS pixel height. Preserve the original SVG, collapsed symbol and page zoom. A page must never obtain a Launcher API, generic IPC channel or system access.
 - `assets/` holds application icons for the supported platforms. Packaging includes the PNG icon, generated `build-info.json` and minimal release metadata.
 - A0 Tag UI, window state and input now live in `src/native/tag.rs`. The worker retains exact attachment paths, profile validation and microphone leases.
 

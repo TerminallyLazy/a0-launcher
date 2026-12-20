@@ -22,6 +22,7 @@ async function run() {
   let observed = false;
   let leaked = false;
   let identified = true;
+  let wordmark = false;
   const server = http.createServer(async (req, res) => {
     const signedIn = req.headers.cookie?.split(/;\s*/).includes('session=isolated') === true;
     if (req.url === '/login' && req.method === 'POST') {
@@ -59,6 +60,18 @@ async function run() {
         '<!doctype html><title>Test Instance</title>',
         signedIn ? '<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">' : '',
         '<p>Test Instance</p>',
+        signedIn ? `
+          <style>.logo-container { height: 26.25px } .logo-container span { display: block; height: 100% }</style>
+          <div id="sidebar-header-panel"><div id="logo-bar"><div class="logo-container">
+            <span id="a0-logo" class="logo-expanded"></span><span id="a0-logo-collapsed"></span>
+          </div></div></div>
+          <script>
+            window.addEventListener('load', () => setTimeout(() => {
+              const height = id => document.getElementById(id).getBoundingClientRect().height;
+              if (Math.abs(height('a0-logo') - ${process.platform === 'darwin' ? 27 : 26.25}) < 0.1 &&
+                  Math.abs(height('a0-logo-collapsed') - 26.25) < 0.1) fetch('/wordmark');
+            }, 0));
+          </script>` : '',
         '<script>',
         'function measure() {',
         ' if (window.dockerManagerAPI || window.launcherAPI || window.electronAPI || window.require || window.__a0Smoke) fetch("/leak");',
@@ -70,6 +83,7 @@ async function run() {
       return;
     }
     if (req.url === '/leak') leaked = true;
+    if (req.url === '/wordmark' && signedIn) wordmark = true;
     if (req.url === '/visible') {
       observed = true;
       identified &&= identifiesBrowser(req.headers['x-test-agent']);
@@ -95,6 +109,7 @@ async function run() {
     assert.equal(identified, true, 'Instance must keep its browser engine and append the Launcher version once');
     assert.equal(leaked, false, 'The Instance received privileged APIs');
     assert.equal(observed, true, 'The Instance never reached a usable size');
+    assert.equal(wordmark, true, 'Expanded and collapsed logo sizing after splash replacement');
     console.log('[smoke] Both Instances kept separate sessions with no Launcher API');
   } finally {
     server.close();
