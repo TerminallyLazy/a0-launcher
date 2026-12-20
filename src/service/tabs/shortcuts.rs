@@ -14,12 +14,11 @@ fn action<'a>(tabs: &'a Tabs, surface: &str, input: &Value, mac: bool) -> Option
     let current = tabs
         .get(if main { &tabs.active } else { surface })
         .filter(|tab| {
-            tab.ready
-                && if tab.detached {
-                    !main && tab.visible
-                } else {
-                    tab.id == tabs.active && !tabs.bounds.is_null()
-                }
+            if tab.detached {
+                !main && tab.visible
+            } else {
+                tab.id == tabs.active && !tabs.bounds.is_null()
+            }
         });
     let key = text(&input["key"]);
     let code = text(&input["code"]);
@@ -32,7 +31,7 @@ fn action<'a>(tabs: &'a Tabs, surface: &str, input: &Value, mac: bool) -> Option
     } else {
         control && !meta
     };
-    if let Some(tab) = current {
+    if let Some(tab) = current.filter(|t| t.ready) {
         if key == "F5" {
             return Some(Action::Reload(&tab.id));
         }
@@ -48,7 +47,11 @@ fn action<'a>(tabs: &'a Tabs, surface: &str, input: &Value, mac: bool) -> Option
             }
         }
     }
-    if alt || !((main && tabs.active.is_empty()) || current.is_some_and(|t| !t.detached)) {
+    // The native strip stays usable while the first document loads. Keys
+    // from a page still require a ready, visible, attached browser.
+    let selectable = (main && tabs.active.is_empty())
+        || current.is_some_and(|t| !t.detached && (main || t.ready));
+    if alt || !selectable {
         return None;
     }
     let ids: Vec<_> = std::iter::once("")
@@ -113,5 +116,41 @@ impl Service {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_visible_strip_can_switch_away_from_an_initial_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Service::fixture(dir.path());
+        app.fixture_tab("one", "remote:r1");
+        app.fixture_tab("two", "remote:r2");
+        let mut tabs = app.tabs.borrow_mut();
+        let tab = tabs.get_mut("two").unwrap();
+        tab.loading = true;
+        tab.ready = false;
+
+        let home = json!({"type":"keyDown","key":"1","meta":true});
+        let previous = json!({"type":"keyDown","key":"Tab","control":true,"shift":true});
+        assert!(matches!(
+            action(&tabs, "main", &home, true),
+            Some(Action::Select(""))
+        ));
+        assert!(matches!(
+            action(&tabs, "main", &previous, false),
+            Some(Action::Select("one"))
+        ));
+        assert!(action(&tabs, "two", &home, true).is_none());
+        assert!(action(&tabs, "one", &previous, false).is_none());
+        for key in ["F5", "+"] {
+            let input = json!({"type":"keyDown","key":key,"control":true});
+            assert!(action(&tabs, "main", &input, false).is_none());
+        }
+        tabs.bounds = Value::Null;
+        assert!(action(&tabs, "main", &previous, false).is_none());
     }
 }

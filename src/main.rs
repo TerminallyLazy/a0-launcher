@@ -248,6 +248,7 @@ struct Document {
     #[cfg(target_os = "linux")]
     on_screen: bool,
     picker: Option<(u64, Value)>,
+    pending_title: Option<String>,
     opening: Option<(u64, Instant)>,
 }
 
@@ -572,7 +573,17 @@ impl State {
                 }
                 self.close_window(key);
             }
-            "window.focus" => self.focus(key),
+            "window.focus" => {
+                // A worker request arrives on the primary window. Apply a
+                // detached title only in the exact owning window's transaction.
+                if let Some(title) = p["title"].as_str()
+                    && self.instances.get(key).is_some_and(|tab| tab.detached)
+                    && let Some(doc) = self.documents.get_mut(key)
+                {
+                    doc.pending_title = Some(title.to_owned());
+                }
+                self.focus(key)
+            }
             "tag.close" if key.starts_with("tag-") => self.close_window(key),
             "tag.resize" if key.starts_with("tag-") => {
                 if let Some(handle) = self.documents.get(key).and_then(|d| d.window.as_ref()) {
@@ -1004,13 +1015,17 @@ impl State {
         if s.closing {
             return false;
         }
-        if let Some((id, options)) = tx
+        if let Some(doc) = tx
             .window_key()
             .and_then(|key| s.document_key(key))
             .and_then(|key| s.documents.get_mut(key))
-            .and_then(|doc| doc.picker.take())
         {
-            desktop::choose(tx, s.pipe(), Some(id), &options);
+            if let Some(title) = doc.pending_title.take() {
+                tx.set_title(title);
+            }
+            if let Some((id, options)) = doc.picker.take() {
+                desktop::choose(tx, s.pipe(), Some(id), &options);
+            }
         }
         if let Some(deadline) = s.deadline {
             if Instant::now() >= deadline || s.splash.error.is_some() {

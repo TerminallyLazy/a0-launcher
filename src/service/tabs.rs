@@ -517,7 +517,9 @@ impl Service {
         };
         if let Some((id, detached, loading)) = existing {
             if detached {
-                self.post("window.focus", json!({"id":id}));
+                // A rename may have changed both the strip and OS window title.
+                self.tabs_changed();
+                self.post("window.focus", json!({"id":id,"title":target["title"]}));
             } else {
                 if !loading {
                     self.navigate(&id, &target, false).await?;
@@ -639,5 +641,47 @@ impl Service {
             }
             _ => Err(invalid()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refocusing_a_renamed_detached_instance_updates_both_titles_in_place() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = Service::fixture(dir.path());
+        let frames = app.fixture_frames();
+        app.showing.set(true);
+        let saved = app
+            .store(
+                "writeRemoteInstance",
+                json!([{"url":"http://127.0.0.1:12345/","name":"Renamed"}]),
+            )
+            .await?;
+        let id = text(&saved["id"]);
+        let owner = "instance-tab-1";
+        app.fixture_tab(owner, &format!("remote:{id}"));
+        app.tabs.borrow_mut().get_mut(owner).unwrap().detached = true;
+        app.fixture_tab("instance-tab-2", "local:abcd");
+        let reply = app
+            .open_instance(&json!({"kind":"remote","instanceId":id}))
+            .await?;
+        assert_eq!(reply["tabId"], owner);
+        assert_eq!(reply["detached"], true);
+        let frames: Vec<_> = frames.try_iter().collect();
+        let tabs = &frames
+            .iter()
+            .find(|m| m["action"] == "docker-manager:instanceTabs" && m["surface"] == "main")
+            .unwrap()["payload"];
+        assert_eq!(tabs["activeTabId"], "instance-tab-2");
+        assert_eq!(tabs["tabs"][0]["title"], "Renamed");
+        let focus = frames
+            .iter()
+            .find(|m| m["action"] == "window.focus")
+            .unwrap();
+        assert_eq!(focus["payload"], json!({"id":owner,"title":"Renamed"}));
+        Ok(())
     }
 }
