@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash, randomUUID } = require('node:crypto');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const { once } = require('node:events');
 const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -38,6 +39,12 @@ function fixtureProfiles(id) {
     assert.ok(path.basename(profile).endsWith(id));
     return { kind, name, profile, backup };
   });
+}
+
+function removeFixtureRoot(root) {
+  // Windows can briefly keep a just-exited setup or uninstaller image locked.
+  // Retry only scratch cleanup. NSIS must remove the installation and profiles.
+  return fs.rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
 }
 
 test('Windows installer preserves data across legacy updates, failed extraction, and recovery', {
@@ -98,7 +105,7 @@ test('Windows installer preserves data across legacy updates, failed extraction,
   } finally {
     await execute('reg.exe', ['delete', `HKCU\\${registryKey}`, '/f'], { windowsHide: true, timeout: 5000 }).catch(() => {});
     await cleanupProfiles();
-    await fs.rm(root, { recursive: true, force: true });
+    await removeFixtureRoot(root);
   }
 });
 
@@ -138,6 +145,19 @@ async function fileDigest(file) {
   return hash.digest('hex');
 }
 
+async function uninstallFixture(root, target, uninstaller, options) {
+  const copy = path.join(root, uninstaller);
+  await fs.copyFile(path.join(target, uninstaller), copy);
+
+  // Wait for the actual NSIS uninstall process. _?= must be last and unquoted
+  // even if the installation path contains spaces. Quote only the image name.
+  const child = spawn(copy, ['/S', '_?=' + target], {
+    ...options, argv0: '"' + copy + '"', windowsVerbatimArguments: true, stdio: 'inherit'
+  });
+  const [code, signal] = await once(child, 'close');
+  assert.equal(code, 0, 'NSIS uninstall failed (' + (signal || code) + ')');
+}
+
 // Use a hosted, disposable Windows runner for real installer and registry operations.
 // Distinct test GUID, shortcuts, executable, profile and install folder on every run.
 test('native setup installs the worker, preserves settings on reinstall and removes them on uninstall', {
@@ -155,7 +175,7 @@ test('native setup installs the worker, preserves settings on reinstall and remo
   const options = { windowsHide: true, timeout: useBundle ? 180_000 : 60_000 };
   const { semver, releaseVersion } = parseReleaseVersion(version);
   const plan = { platform: 'windows', arch: process.arch, version: semver, releaseVersion };
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => removeFixtureRoot(root));
   if (useBundle) {
     await stageBundle(source, name, plan);
   } else {
@@ -180,14 +200,21 @@ test('native setup installs the worker, preserves settings on reinstall and remo
       assert.equal(await fileDigest(path.join(target, file)), digest, 'Unexpected installed ' + file);
     }
   }
-  await execute(setup, ['/S'], options);
+  // Reinstall also invokes an uninstaller. Keep both runs in a private TEMP.
+  const temp = path.join(root, 'temp');
+  const sentinel = path.join(temp, 'unrelated.txt');
+  const installerOptions = { ...options, env: { ...process.env, TEMP: temp, TMP: temp } };
+  await fs.mkdir(temp);
+  await fs.writeFile(sentinel, 'keep');
+  await execute(setup, ['/S'], installerOptions);
   try {
     await verifyInstalledFiles();
     for (const { kind, profile } of profiles) {
       await fs.mkdir(path.join(profile, 'docker_manager'), { recursive: true });
       await fs.writeFile(path.join(profile, 'docker_manager', 'state.json'), JSON.stringify({ kind }));
     }
-    await execute(setup, ['/S', '--updated'], options);
+    await execute(setup, ['/S', '--updated'], installerOptions);
+    assert.equal(await fs.readFile(sentinel, 'utf8'), 'keep');
     await verifyInstalledFiles();
     for (const { kind, profile } of profiles) {
       assert.equal(await fs.readFile(path.join(profile, 'docker_manager', 'state.json'), 'utf8'), JSON.stringify({ kind }));
@@ -198,10 +225,11 @@ test('native setup installs the worker, preserves settings on reinstall and remo
       console.log('[smoke] Reinstalled Windows ' + process.arch + ' launcher and worker passed.');
     }
   } finally {
-    await fs.copyFile(path.join(target, uninstaller), path.join(root, uninstaller));
-    await execute(path.join(root, uninstaller), ['/S', '_?=' + target], options);
+    await uninstallFixture(root, target, uninstaller, installerOptions);
+    assert.equal(await fs.readFile(sentinel, 'utf8'), 'keep');
     for (const removed of [target, ...profiles.flatMap(({ profile, backup }) => [profile, backup])]) {
       await assert.rejects(fs.lstat(removed), { code: 'ENOENT' });
     }
+    console.log('[uninstall] Windows ' + process.arch + ' installation and profiles removed, unrelated temp file preserved.');
   }
 });

@@ -116,6 +116,12 @@ When A0_INSTALLER_BUNDLE selects this checkout's native Windows package output,
 stage an isolated copy, then smoke the real installed worker after reinstall.
 Keep the release installer and the original bundle unchanged.
 fixture-identity.nsh derives the two test profile names at compile time.
+Isolate TEMP and TMP for setup, reinstall and uninstall. Give the copied
+uninstaller a final unquoted _?= installation path. Check its exit status,
+removal of the entire installation and both profiles and backups, and
+survival of an unrelated temporary file through reinstall and uninstall.
+Use bounded retries for transient Windows file locks only when removing the
+fixture's scratch tree. Never remove the installation to satisfy the checks.
 
 ## Child DOX Index
 
