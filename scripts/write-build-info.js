@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execSync } = require("node:child_process");
 
-const DEFAULT_GITHUB_REPO = "agent0ai/a0-launcher";
+const DEFAULT_GITHUB_REPO = "TerminallyLazy/a0-launcher";
 const OUTPUT_FILE = path.join(__dirname, "..", "shell", "build-info.json");
 
 function safeExec(command) {
@@ -34,12 +34,12 @@ function normalizeOwnerRepo(value) {
   // - https://github.com/owner/repo.git
   // - https://x-access-token:***@github.com/owner/repo.git
   const httpsMatch = cleaned.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (httpsMatch?.[1]) return httpsMatch[1];
+  if (httpsMatch?.[1]) return httpsMatch[1].replace(/\.git$/, "");
 
   // SSH GitHub URL
   // Example: git@github.com:owner/repo.git
   const sshMatch = cleaned.match(/github\.com:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (sshMatch?.[1]) return sshMatch[1];
+  if (sshMatch?.[1]) return sshMatch[1].replace(/\.git$/, "");
 
   return "";
 }

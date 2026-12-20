@@ -1,189 +1,94 @@
-const fs = require("node:fs/promises");
-const os = require("node:os");
-const path = require("node:path");
+'use strict';
 
-const LAUNCHER_UPDATER_CACHE_DIRNAMES = Object.freeze([
-  "a0-launcher-updater",
-  "a0-launcher-updater-legacy"
-]);
-const LAUNCHER_UPDATER_INSTALL_MARKER_FILENAME = "launcher-updater-install.json";
-const LAUNCHER_UPDATER_PENDING_DIRNAME = "pending";
+const { createHash, randomUUID } = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
-function resolveLauncherUpdaterBaseCachePath(options = {}) {
-  const platform = String(options.platform || process.platform).trim() || process.platform;
-  const homeDir = String(options.homeDir || os.homedir()).trim() || os.homedir();
-
-  if (platform === "win32") {
-    return String(options.localAppDataPath || process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local")).trim();
+async function fetchAsset(url, signal = AbortSignal.timeout(10 * 60 * 1000)) {
+  for (let hop = 0; hop < 4; hop++) {
+    const response = await fetch(url, { redirect: 'manual', signal });
+    if (response.status === 200) return response;
+    await response.body?.cancel();
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    const location = new URL(response.headers.get('location'));
+    if (location.protocol !== 'https:' || location.username || location.password || location.port ||
+        !['release-assets.githubusercontent.com', 'objects.githubusercontent.com'].includes(location.hostname)) break;
+    url = location.href;
   }
-
-  if (platform === "darwin") {
-    return path.join(homeDir, "Library", "Caches");
-  }
-
-  return String(options.xdgCacheHome || process.env.XDG_CACHE_HOME || path.join(homeDir, ".cache")).trim();
+  throw new Error('Could not fetch release asset');
 }
 
-function resolveLauncherUpdaterCacheRoots(options = {}) {
-  if (!options.isPackaged) {
-    return [];
+async function verifyStream(stream, asset, writeChunk) {
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > asset.size) throw new Error('Unexpected download size');
+    hash.update(chunk);
+    if (writeChunk) await writeChunk(chunk, size / asset.size);
   }
-
-  const baseCachePath = String(
-    options.baseCachePath || resolveLauncherUpdaterBaseCachePath(options)
-  ).trim();
-
-  if (!baseCachePath) {
-    return [];
-  }
-
-  return LAUNCHER_UPDATER_CACHE_DIRNAMES.map((dirname) => path.join(baseCachePath, dirname));
+  if (size !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Incorrect download digest');
 }
 
-function resolveLauncherUpdaterInstallMarkerPath(options = {}) {
-  const userDataPath = String(options.userDataPath || "").trim();
+async function stageDownload(asset, userDataPath, onProgress) {
+  if (!path.isAbsolute(userDataPath)) throw new Error('Invalid update directory');
+  // The Windows installer temporarily moves the profile while removing
+  // legacy installations. It cannot move a running executable on Windows.
+  const dir = asset.mode === 'windows-installer'
+    ? path.join(path.dirname(userDataPath), path.basename(userDataPath) + '-rune-updates')
+    : path.join(userDataPath, 'launcher-updates');
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await fs.lstat(dir)).isDirectory()) throw new Error('Invalid update directory');
 
-  if (!userDataPath) {
-    return "";
-  }
-
-  return path.join(userDataPath, LAUNCHER_UPDATER_INSTALL_MARKER_FILENAME);
-}
-
-async function pathExists(targetPath) {
+  const file = path.join(dir, asset.name);
+  const temporary = path.join(dir, `.${randomUUID()}.partial`);
+  const handle = await fs.open(temporary, 'wx', 0o600);
   try {
-    await fs.stat(targetPath);
-    return true;
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      return false;
-    }
-
-    throw error;
-  }
-}
-
-async function removeDirectoryIfEmpty(targetPath) {
-  try {
-    const entries = await fs.readdir(targetPath);
-
-    if (entries.length > 0) {
-      return false;
-    }
-
-    await fs.rmdir(targetPath);
-    return true;
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTEMPTY") {
-      return false;
-    }
-
-    throw error;
-  }
-}
-
-async function writeLauncherUpdaterInstallMarker(options = {}) {
-  const markerPath = resolveLauncherUpdaterInstallMarkerPath(options);
-
-  if (!markerPath) {
-    return "";
-  }
-
-  const payload = {
-    fromVersion: String(options.fromVersion || "").trim(),
-    targetVersion: String(options.targetVersion || "").trim(),
-    writtenAt: new Date().toISOString()
-  };
-
-  await fs.mkdir(path.dirname(markerPath), {
-    recursive: true
-  });
-  await fs.writeFile(markerPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  return markerPath;
-}
-
-async function cleanupLauncherUpdaterArtifacts(options = {}) {
-  if (!options.isPackaged) {
-    return {
-      cleaned: false,
-      clearedPaths: [],
-      marker: null,
-      markerPath: "",
-      removedRoots: [],
-      reason: "unpackaged"
-    };
-  }
-
-  const markerPath = resolveLauncherUpdaterInstallMarkerPath(options);
-
-  if (!markerPath) {
-    return {
-      cleaned: false,
-      clearedPaths: [],
-      marker: null,
-      markerPath,
-      removedRoots: [],
-      reason: "no-user-data"
-    };
-  }
-
-  if (!(await pathExists(markerPath))) {
-    return {
-      cleaned: false,
-      clearedPaths: [],
-      marker: null,
-      markerPath,
-      removedRoots: [],
-      reason: "not-marked"
-    };
-  }
-
-  let marker = null;
-
-  try {
-    const rawMarker = await fs.readFile(markerPath, "utf8");
-    marker = JSON.parse(rawMarker);
-  } catch {
-    marker = null;
-  }
-
-  const clearedPaths = [];
-  const removedRoots = [];
-
-  for (const cacheRoot of resolveLauncherUpdaterCacheRoots(options)) {
-    const pendingPath = path.join(cacheRoot, LAUNCHER_UPDATER_PENDING_DIRNAME);
-
-    if (await pathExists(pendingPath)) {
-      await fs.rm(pendingPath, {
-        force: true,
-        recursive: true
+    try {
+      const response = await fetchAsset(asset.url);
+      let last = 0;
+      await verifyStream(response.body, asset, async (chunk, fraction) => {
+        await handle.writeFile(chunk);
+        if (fraction - last >= 0.01) {
+          last = fraction;
+          onProgress(fraction);
+        }
       });
-      clearedPaths.push(pendingPath);
+      await handle.sync();
+    } finally {
+      await handle.close();
     }
-
-    if (await removeDirectoryIfEmpty(cacheRoot)) {
-      removedRoots.push(cacheRoot);
+    if (asset.mode === 'linux-appimage' || asset.mode === 'linux-manual') {
+      // A manually installed AppImage can still be running from this folder.
+      // Publish without replacing an existing path, including a live image.
+      try {
+        await fs.link(temporary, file);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        await verifyDownload({ ...asset, path: file });
+      }
+      await fs.unlink(temporary);
+    } else {
+      await fs.rename(temporary, file);
     }
+    return file;
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+    throw error;
   }
-
-  await fs.rm(markerPath, {
-    force: true
-  });
-
-  return {
-    cleaned: true,
-    clearedPaths,
-    marker,
-    markerPath,
-    removedRoots,
-    reason: "marked"
-  };
 }
 
-module.exports = {
-  cleanupLauncherUpdaterArtifacts,
-  resolveLauncherUpdaterBaseCachePath,
-  resolveLauncherUpdaterCacheRoots,
-  resolveLauncherUpdaterInstallMarkerPath,
-  writeLauncherUpdaterInstallMarker
-};
+// Recheck after a possibly long delay at the confirmation prompt and before
+// stopping any services. Rune verifies again on the native install boundary.
+async function verifyDownload(asset) {
+  const stat = await fs.lstat(asset.path);
+  if (!stat.isFile() || stat.size !== asset.size) throw new Error('Invalid update file');
+  const file = await fs.open(asset.path, 'r');
+  try {
+    await verifyStream(file.createReadStream({ autoClose: false }), asset);
+  } finally {
+    await file.close();
+  }
+}
+
+module.exports = { stageDownload, verifyDownload, fetchAsset, verifyStream };

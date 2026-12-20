@@ -1,0 +1,142 @@
+//! Native services invoked only by the supervised manager.
+use crate::{State, worker::Pipe};
+use anyhow::Result;
+use rune::{FileDialogOptions, MessageButton, MessageDialog, Tx};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+pub fn init_linux() {
+    // WebKitGTK opens its own Wayland connection. Rune's native view needs
+    // an X11 child in the same display, including on an XWayland desktop.
+    // SAFETY: first call in main(), before any threads or toolkit initialization.
+    unsafe {
+        std::env::set_var("RUNE_UNIX_BACKEND", "x11");
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+    if gtk::init().is_err() {
+        eprintln!("Agent Zero Launcher requires GTK 3 and an X11 or XWayland display.");
+        std::process::exit(1);
+    }
+}
+
+fn picker_options(p: &Value) -> FileDialogOptions {
+    let mut options = FileDialogOptions::new().add_to_recent(false);
+    options.title = p["title"].as_str().unwrap_or_default().to_owned();
+    options.confirm_label = p["buttonLabel"].as_str().map(str::to_owned);
+    if let Some(default) = p["defaultPath"].as_str().filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(default);
+        if p["save"] == true {
+            options.directory = path.parent().map(PathBuf::from);
+            options.file_name = path.file_name().and_then(|x| x.to_str()).map(str::to_owned);
+        } else {
+            options.directory = Some(path);
+        }
+    }
+    for filter in p["filters"].as_array().into_iter().flatten() {
+        let Some(name) = filter["name"].as_str() else {
+            continue;
+        };
+        let extensions: Vec<_> = filter["extensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !extensions.is_empty() {
+            options = options.filter(name, &extensions);
+        }
+    }
+    options
+}
+
+pub fn choose(tx: &mut Tx, pipe: Pipe, id: Option<u64>, payload: &Value) {
+    let options = picker_options(payload);
+    let properties = payload["properties"]
+        .as_array()
+        .map(|v| v.as_slice())
+        .unwrap_or_default();
+    let done =
+        move |paths: rune::FileDialogFilesResult| {
+            let result = paths.map(|paths| {
+            let paths = paths.unwrap_or_default();
+            json!({"canceled":paths.is_empty(), "filePath":paths.first(), "filePaths":paths})
+        }).map_err(|_| "The system file chooser could not open.".to_string());
+            pipe.reply(id, result);
+        };
+    if properties.iter().any(|v| v == "multiSelections") {
+        tx.open_files(options, move |_: &mut State, paths, _| done(paths));
+    } else {
+        let picked = move |_: &mut State, path: rune::FileDialogResult, _: &mut Tx| {
+            done(path.map(|p| p.map(|p| vec![p])))
+        };
+        if payload["save"] == true {
+            tx.save_file(options, picked);
+        } else if properties.iter().any(|v| v == "openDirectory") {
+            tx.open_folder(options, picked);
+        } else {
+            tx.open_file(options, picked);
+        }
+    }
+}
+
+pub fn confirm_update(p: &Value) -> bool {
+    let Some(version) = p["version"].as_str() else {
+        return false;
+    };
+    let Some(repo) = p["repo"].as_str() else {
+        return false;
+    };
+    let prompt = p["message"]
+        .as_str()
+        .unwrap_or("Continue with this update?");
+    MessageDialog::info(format!("Update Agent Zero Launcher to {version}?"))
+        .title("Agent Zero Launcher")
+        .detail(format!("{prompt}\n\nSource: github.com/{repo}"))
+        .button(MessageButton::new(
+            p["button"].as_str().unwrap_or("Install"),
+        ))
+        .button(MessageButton::cancel("Cancel"))
+        .show()
+        == Some(0)
+}
+
+pub fn shortcut(s: &mut State, enabled: bool) -> Result<Value> {
+    let app = s.app.as_ref().unwrap();
+    if !enabled {
+        if let Some(id) = s.shortcut.take() {
+            app.unregister_shortcut(id)?;
+        }
+    } else if s.shortcut.is_none() {
+        let binding = if cfg!(target_os = "macos") {
+            "Cmd+Shift+Enter"
+        } else {
+            "Ctrl+Shift+Enter"
+        };
+        let id =
+            app.register_shortcut_named(binding.parse()?, "a0-tag", "A0 Tag", |state, _| {
+                if !state.closing && state.shortcut.is_some() {
+                    state.pipe().event("tag.invoke", Value::Null);
+                }
+            })?;
+        s.shortcut = Some(id);
+    }
+    Ok(Value::Bool(s.shortcut.is_some() == enabled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_dialog_separates_suggested_name_from_directory() {
+        let dir = std::env::temp_dir();
+        let opts = picker_options(&json!({
+            "save":true, "defaultPath":dir.join("backup.zip"),
+            "filters":[{"name":"Archive", "extensions":["zip"]}]
+        }));
+        assert_eq!(opts.file_name.as_deref(), Some("backup.zip"));
+        assert_eq!(opts.directory, Some(dir));
+        assert_eq!(opts.filters[0].1, ["zip"]);
+    }
+}

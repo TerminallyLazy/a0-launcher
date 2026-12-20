@@ -144,3 +144,6 @@ App.zip
 
 # Generated build metadata (lets forks default to their own releases)
 shell/build-info.json
+
+# Rune desktop builds
+/target/

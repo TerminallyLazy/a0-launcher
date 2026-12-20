@@ -89,9 +89,9 @@ Or:
 }
 ```
 
-## Examples (Electron-Oriented)
+## Worker examples
 
-These examples assume Docker access stays in the Electron main process, and the renderer only receives sanitized text lines via IPC.
+Docker access stays in the private Node worker. The Launcher renderer receives bounded snapshots through a named action.
 
 ### 1) Read-once snapshot for diagnostics (search for error patterns)
 
@@ -124,8 +124,7 @@ const { stop, done, control } = await docker.followContainerLogs(containerId, {
   signal: viewAbort.signal,
   callbacks: {
     onLine: (evt) => {
-      // forward to renderer via IPC
-      // event.sender.send('logs:line', { containerId, evt })
+      // Consume lines in the worker. Pause the stream if the consumer falls behind.
     },
     onError: (err) => {
       // forward an error banner / status
@@ -145,116 +144,12 @@ Notes:
 - `stop()` is immediate (destroys the stream) and resolves `done`.
 - `control.pause()` and `control.resume()` are useful for backpressure patterns.
 
-### 3) Backpressure: pause/resume based on a bounded queue + renderer ACK
+### 3) Read a bounded snapshot in the Launcher
 
-This pattern prevents an overwhelmed renderer from causing unbounded memory growth.
-
-Main process:
+The log viewer uses the named action provided by `app/docker_manager.js`. This resolves the selected container and sanitizes its output in the worker. Keep stream handles, abort signals and controls inside the adapter.
 
 ```js
-import { ipcMain } from 'electron';
-import { DockerInterface } from './DockerInterface.mjs';
-
-const docker = await DockerInterface.get();
-const handles = new Map(); // followId -> { stop }
-
-ipcMain.handle('logs:follow', async (event, { containerId, followId }) => {
-  const viewAbort = new AbortController();
-
-  const HI_WATER = 5000;
-  const LO_WATER = 1000;
-  const BATCH = 200;
-
-  let paused = false;
-  const queue = [];
-  let inflight = 0;
-
-  const ackChannel = `logs:ack:${followId}`;
-  const ackHandler = (_ev, { n }) => {
-    inflight = Math.max(0, inflight - (n | 0));
-  };
-  ipcMain.on(ackChannel, ackHandler);
-
-  function pump(control) {
-    while (!paused && queue.length > 0) {
-      const batch = queue.splice(0, Math.min(BATCH, queue.length));
-      inflight += batch.length;
-      event.sender.send('logs:batch', { followId, batch, ackChannel });
-
-      if (queue.length + inflight > HI_WATER) {
-        paused = true;
-        control.pause();
-        break;
-      }
-    }
-
-    if (paused && (queue.length + inflight) < LO_WATER) {
-      paused = false;
-      control.resume();
-    }
-  }
-
-  const { stop, done, control } = await docker.followContainerLogs(containerId, {
-    maxLines: 500,
-    signal: viewAbort.signal,
-    callbacks: {
-      onLine: (evt) => {
-        queue.push(evt);
-        pump(control);
-      },
-      onError: (err) => event.sender.send('logs:error', { followId, error: String(err?.message ?? err) }),
-      onEnd: () => event.sender.send('logs:end', { followId }),
-    },
-  });
-
-  handles.set(followId, { stop: () => viewAbort.abort(new Error('User stopped logs')) });
-
-  done.finally(() => {
-    handles.delete(followId);
-    ipcMain.removeListener(ackChannel, ackHandler);
-  });
-
-  return { ok: true };
-});
-
-ipcMain.handle('logs:stop', async (_event, { followId }) => {
-  handles.get(followId)?.stop?.();
-  return { ok: true };
-});
-```
-
-Renderer (batch render + ACK):
-
-```js
-import { ipcRenderer } from 'electron';
-
-let pending = [];
-let ackChannel = null;
-let renderedSinceAck = 0;
-
-ipcRenderer.on('logs:batch', (_ev, { batch, ackChannel: ch }) => {
-  ackChannel = ch;
-  pending.push(...batch);
-});
-
-function renderTick() {
-  const MAX_PER_TICK = 300;
-  const slice = pending.splice(0, Math.min(MAX_PER_TICK, pending.length));
-
-  for (const { stream, line } of slice) {
-    appendLineToUI(stream, line);
-  }
-
-  renderedSinceAck += slice.length;
-  if (ackChannel && renderedSinceAck > 0) {
-    ipcRenderer.send(ackChannel, { n: renderedSinceAck });
-    renderedSinceAck = 0;
-  }
-
-  requestAnimationFrame(renderTick);
-}
-
-requestAnimationFrame(renderTick);
+const result = await window.dockerManagerActions.getLocalInstanceLogs(containerId, { maxLines: 200 });
 ```
 
 ### 4) Read-once with timeout + user cancel (AbortSignal.any)

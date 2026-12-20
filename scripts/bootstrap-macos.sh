@@ -1,104 +1,56 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bootstrap a fresh macOS dev VM for Agent Zero Launcher.
-# Intended for ephemeral machines where you want a repeatable "clone -> run/build -> test" flow.
-#
-# What it does:
-# - Verifies Xcode Command Line Tools are installed (required for many build tools)
-# - Installs Homebrew if missing
-# - Installs Node.js 20 via Homebrew
-# - Runs `npm ci`
-# - Builds an unsigned mac app (SKIP_SIGNING=1) or runs dev mode
-#
-# Usage (from repo root):
-#   ./scripts/bootstrap-macos.sh dev
-#   ./scripts/bootstrap-macos.sh build
-#
-# Notes:
-# - This script may prompt for sudo/password when installing Homebrew or packages.
-# - For fastest "just test the app" on ephemeral Macs, prefer downloading macOS
-#   artifacts from your fork's GitHub Actions (see README).
-
-MODE="${1:-}"
-if [[ "$MODE" != "dev" && "$MODE" != "build" ]]; then
-  echo "Usage: $0 dev|build" >&2
-  exit 2
+# Keep the portable Node distribution and any missing Rune CLI local to this
+# checkout. The Rust toolchain is selected by rust-toolchain.toml.
+mode="${1:-}"
+case "$mode" in
+  dev|smoke|build) ;;
+  *) echo "Usage: $0 dev|smoke|build" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+if [[ "$(uname -s)" != Darwin ]] || ! xcode-select -p >/dev/null 2>&1; then
+  echo "Install the macOS developer tools with xcode-select --install." >&2
+  exit 1
 fi
-
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "ERROR: This script must run on macOS (Darwin)." >&2
+if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null; then
+  echo "Install Rust with rustup and add Cargo to PATH first." >&2
   exit 1
 fi
 
-if [[ ! -f "package.json" || ! -d "shell" ]]; then
-  echo "ERROR: Run this from the repo root (package.json + shell/ expected)." >&2
-  exit 1
+tools_dir="$PWD/target/bootstrap"
+mkdir -p "$tools_dir"
+case "$(uname -m)" in
+  arm64) arch=arm64; checksum=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 ;;
+  x86_64) arch=x64; checksum=584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272 ;;
+  *) echo "Unsupported macOS architecture." >&2; exit 1 ;;
+esac
+version=v24.24.0
+dist="node-$version-darwin-$arch"
+export PATH="$tools_dir/$dist/bin:$tools_dir/bin:$PATH"
+if ! node -e "require('./packaging/scripts/tooling').nodeDistribution()" >/dev/null 2>&1; then
+  (
+    cd "$tools_dir"
+    curl --fail --silent --show-error --location --retry 3 \
+      "https://nodejs.org/dist/$version/$dist.tar.gz" -o "$dist.tar.gz"
+    printf '%s  %s\n' "$checksum" "$dist.tar.gz" | shasum -a 256 -c -
+    tar -xzf "$dist.tar.gz"
+    rm -f "$dist.tar.gz"
+  )
+  hash -r
 fi
+node -e "require('./packaging/scripts/tooling').nodeDistribution()"
+npm ci --ignore-scripts --no-audit --no-fund
 
-echo "[bootstrap] Checking Xcode Command Line Tools..."
-if ! xcode-select -p >/dev/null 2>&1; then
-  echo "ERROR: Xcode Command Line Tools not installed." >&2
-  echo "Run: xcode-select --install" >&2
-  echo "Then re-run this script." >&2
-  exit 1
-fi
-
-ensure_brew() {
-  if command -v brew >/dev/null 2>&1; then
-    return 0
-  fi
-
-  echo "[bootstrap] Installing Homebrew (non-interactive)..."
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
-  # Shellenv for common locations (Apple Silicon + Intel)
-  if [[ -x "/opt/homebrew/bin/brew" ]]; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
-  elif [[ -x "/usr/local/bin/brew" ]]; then
-    eval "$(/usr/local/bin/brew shellenv)"
-  fi
-
-  if ! command -v brew >/dev/null 2>&1; then
-    echo "ERROR: brew not found after install. Open a new terminal and try again." >&2
-    exit 1
-  fi
-}
-
-install_node20() {
-  echo "[bootstrap] Ensuring Node.js 20 is installed..."
-  if command -v node >/dev/null 2>&1; then
-    local v
-    v="$(node -v || true)"
-    if [[ "$v" =~ ^v20\. ]]; then
-      echo "[bootstrap] Node already installed: $v"
-      return 0
+case "$mode" in
+  smoke) npm run test:smoke ;;
+  dev) npm start ;;
+  build)
+    revision="$(node -p "require('./.rune-pin.json').rev")"
+    if [[ "$(rune --version 2>/dev/null || true)" != *"${revision:0:12}"* ]]; then
+      cargo install --root "$tools_dir" --locked --git https://github.com/anomalyco/rune --rev "$revision" rune-cli
+      hash -r
     fi
-  fi
-
-  brew update
-  brew install node@20
-
-  # Ensure node@20 is on PATH for this shell session
-  if [[ -d "$(brew --prefix node@20)/bin" ]]; then
-    export PATH="$(brew --prefix node@20)/bin:$PATH"
-  fi
-
-  echo "[bootstrap] Node version: $(node -v)"
-  echo "[bootstrap] npm version: $(npm -v)"
-}
-
-ensure_brew
-install_node20
-
-echo "[bootstrap] Installing dependencies (npm ci)..."
-npm ci
-
-if [[ "$MODE" == "dev" ]]; then
-  echo "[bootstrap] Starting dev mode..."
-  npm start
-else
-  echo "[bootstrap] Building unsigned mac artifacts (SKIP_SIGNING=1)..."
-  SKIP_SIGNING=1 npm run make:mac
-  echo "[bootstrap] Build complete. Check ./out/ for artifacts."
-fi
+    SKIP_SIGNING=1 npm run desktop:dist:mac
+    ;;
+esac

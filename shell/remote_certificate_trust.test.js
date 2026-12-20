@@ -2,17 +2,7 @@ const assert = require('node:assert/strict');
 const { X509Certificate } = require('node:crypto');
 const { test } = require('node:test');
 
-const {
-  CERTIFICATE_ACCEPT,
-  CERTIFICATE_USE_CHROMIUM_RESULT,
-  ERR_CERT_AUTHORITY_INVALID,
-  certificateFitsHost,
-  certificateHostFromUrl,
-  createCertificateTrust,
-  normalizeHostname,
-  tlsSocketAcceptable,
-  trustedHostsFromRemoteInstances
-} = require('./remote_certificate_trust');
+const { certificateFitsHost, normalizeHostname, tlsSocketAcceptable } = require('./remote_certificate_trust');
 
 // Self-signed test certificates, valid from 2026-09-24 for 100 years.
 // SAN: DNS a0.example.com and IP 10.0.0.5.
@@ -82,32 +72,6 @@ const INSIDE = new Date('2030-01-01T00:00:00Z');
 const BEFORE = new Date('2020-01-01T00:00:00Z');
 const AFTER = new Date('2200-01-01T00:00:00Z');
 
-function optedIn(...hosts) {
-  return hosts.map((host) => ({ url: `https://${host}:5443/`, allowUntrustedCertificate: true }));
-}
-
-function check(trust, request) {
-  const calls = [];
-  trust.verify(request, (value) => calls.push(value));
-  assert.equal(calls.length, 1, 'the callback must run exactly once');
-  return calls[0];
-}
-
-function verdict(request, remoteInstances = optedIn('a0.example.com', '10.0.0.5'), now = INSIDE) {
-  const trust = createCertificateTrust({ now: () => now });
-  trust.update(remoteInstances);
-  return check(trust, request);
-}
-
-function request(overrides = {}) {
-  return {
-    hostname: 'a0.example.com',
-    errorCode: ERR_CERT_AUTHORITY_INVALID,
-    certificate: { data: PEM },
-    ...overrides
-  };
-}
-
 function socket(overrides = {}) {
   return {
     authorized: false,
@@ -121,25 +85,6 @@ test('host names are compared in one normalized form', () => {
   assert.equal(normalizeHostname(' A0.Example.COM. '), 'a0.example.com');
   assert.equal(normalizeHostname('[::1]'), '::1');
   assert.equal(normalizeHostname(null), '');
-  assert.equal(certificateHostFromUrl('https://A0.example.com:5443/path'), 'a0.example.com');
-  assert.equal(certificateHostFromUrl('https://[::1]:5443/'), '::1');
-  assert.equal(certificateHostFromUrl('http://a0.example.com/'), '');
-  assert.equal(certificateHostFromUrl('not a url'), '');
-});
-
-test('trusted hosts come only from opted-in https Instances', () => {
-  const hosts = trustedHostsFromRemoteInstances([
-    { url: 'https://A0.example.com:5443/', allowUntrustedCertificate: true },
-    { url: 'https://a0.example.com:8443/other', allowUntrustedCertificate: true },
-    { url: 'https://not-opted-in.example.com/', allowUntrustedCertificate: false },
-    { url: 'https://missing-flag.example.com/' },
-    { url: 'http://plain-http.example.com/', allowUntrustedCertificate: true },
-    { url: 'not a url', allowUntrustedCertificate: true },
-    null,
-    'not an object'
-  ]);
-  assert.deepEqual([...hosts], ['a0.example.com']);
-  assert.equal(trustedHostsFromRemoteInstances(undefined).size, 0);
 });
 
 test('a certificate fits a host by a subject alternative name, inside its validity window', () => {
@@ -161,75 +106,7 @@ test('names are matched as browsers match them', () => {
   assert.equal(certificateFitsHost(new X509Certificate(PARTIAL_WILDCARD_PEM), 'a0x.example.com', INSIDE), false);
 });
 
-test('the Chromium verifier accepts an unknown issuer on a trusted host with a fitting certificate', () => {
-  assert.equal(verdict(request()), CERTIFICATE_ACCEPT);
-  assert.equal(verdict(request({ hostname: '10.0.0.5' })), CERTIFICATE_ACCEPT);
-});
-
-test('the Chromium verifier keeps Chromium\'s verdict in every other case', () => {
-  const chromium = CERTIFICATE_USE_CHROMIUM_RESULT;
-  // Chromium already trusts it.
-  assert.equal(verdict(request({ errorCode: 0 })), chromium);
-  // Other certificate errors are never forgiven.
-  assert.equal(verdict(request({ errorCode: -200 })), chromium);
-  assert.equal(verdict(request({ errorCode: -201 })), chromium);
-  // The host did not opt in.
-  assert.equal(verdict(request(), optedIn('other.example.com')), chromium);
-  assert.equal(verdict(request(), []), chromium);
-  // "Unknown issuer" hides a wrong name and an expired date: both still refused.
-  assert.equal(verdict(request({ hostname: 'evil.example.com' }), optedIn('evil.example.com')), chromium);
-  assert.equal(verdict(request(), undefined, AFTER), chromium);
-  // Nothing usable to check.
-  assert.equal(verdict(request({ certificate: { data: 'not a certificate' } })), chromium);
-  assert.equal(verdict(request({ certificate: undefined })), chromium);
-  assert.equal(verdict(undefined), chromium);
-});
-
-test('a failure while deciding keeps Chromium\'s verdict and still answers once', () => {
-  const trust = createCertificateTrust({ now: () => { throw new Error('boom'); } });
-  trust.update(optedIn('a0.example.com'));
-  assert.equal(check(trust, request()), CERTIFICATE_USE_CHROMIUM_RESULT);
-});
-
-test('a changed opt-in needs a restart only when Chromium has cached a verdict that hangs on it', () => {
-  const url = 'https://a0.example.com:5443/';
-  const trust = createCertificateTrust({ now: () => INSIDE });
-
-  // Nothing checked yet in this run: the change applies at once.
-  trust.update(optedIn('a0.example.com'));
-  assert.equal(trust.restartRequired(url), false);
-
-  // Refused while not opted in, then opted in: the cached refusal stays.
-  trust.update([]);
-  assert.equal(check(trust, request()), CERTIFICATE_USE_CHROMIUM_RESULT);
-  trust.update(optedIn('a0.example.com'));
-  assert.equal(trust.restartRequired(url), true);
-  // Another port of the same host shares the verdict.
-  assert.equal(trust.restartRequired('https://a0.example.com:8443/'), true);
-  // Back to the opt-in the verdict was made with: nothing to apply.
-  trust.update([]);
-  assert.equal(trust.restartRequired(url), false);
-
-  // Accepted while opted in, then opted out: the cached acceptance stays.
-  trust.update(optedIn('a0.example.com'));
-  assert.equal(check(trust, request()), CERTIFICATE_ACCEPT);
-  trust.update([]);
-  assert.equal(trust.restartRequired(url), true);
-  assert.equal(trust.restartRequired('http://a0.example.com/'), false);
-});
-
-test('verdicts that do not hang on the opt-in never ask for a restart', () => {
-  const trust = createCertificateTrust({ now: () => INSIDE });
-  // A certificate Chromium trusts anyway, and one that does not fit the host.
-  check(trust, request({ errorCode: 0 }));
-  check(trust, request({ hostname: 'evil.example.com' }));
-  check(trust, request({ errorCode: -201 }));
-  trust.update(optedIn('a0.example.com', 'evil.example.com'));
-  assert.equal(trust.restartRequired('https://a0.example.com/'), false);
-  assert.equal(trust.restartRequired('https://evil.example.com/'), false);
-});
-
-test('a node:https socket is judged by the same rule', () => {
+test('an opted-in probe only relaxes unknown issuer errors with a valid matching leaf', () => {
   // A certificate Node already trusts.
   assert.equal(tlsSocketAcceptable(socket({ authorized: true, authorizationError: null }), 'anything', INSIDE), true);
   // Unknown issuer, fitting certificate.

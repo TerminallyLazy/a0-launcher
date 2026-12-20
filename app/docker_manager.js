@@ -557,14 +557,14 @@ function patchRemoteInstance(instanceId, patch = {}) {
 
 async function loadMeta() {
   try {
-    const v = await window.electronAPI?.getContentVersion?.();
+    const v = await (window.launcherAPI ?? window.electronAPI)?.getContentVersion?.();
     store.meta.contentVersion = v || "";
   } catch {
     store.meta.contentVersion = "";
   }
 
   try {
-    const v = await window.electronAPI?.getAppVersion?.();
+    const v = await (window.launcherAPI ?? window.electronAPI)?.getAppVersion?.();
     store.meta.appVersion = v || "";
   } catch {
     store.meta.appVersion = "";
@@ -1975,28 +1975,6 @@ async function updateRemoteInstance(id, patch = {}) {
   }
 }
 
-async function certificateTrustRestartRequired(url) {
-  const api = window.dockerManagerAPI;
-  if (!api || typeof api.certificateTrustRestartRequired !== "function") return false;
-  try {
-    return (await api.certificateTrustRestartRequired(url || "")) === true;
-  } catch {
-    return false;
-  }
-}
-
-async function restartLauncher() {
-  const api = window.dockerManagerAPI;
-  if (!api || typeof api.restartLauncher !== "function") return false;
-  try {
-    await api.restartLauncher();
-    return true;
-  } catch (e) {
-    setBanner("error", e?.message || "Unable to restart the Launcher");
-    return false;
-  }
-}
-
 async function setRemoteInstanceAppearance(id, appearance = {}) {
   const api = window.dockerManagerAPI;
   if (!api || typeof api.setRemoteInstanceAppearance !== "function") return false;
@@ -2113,8 +2091,6 @@ window.dockerManagerActions = {
   deleteRemoteInstance,
   renameRemoteInstance,
   updateRemoteInstance,
-  certificateTrustRestartRequired,
-  restartLauncher,
   setRemoteInstanceAppearance,
   openRemoteInstance,
   openInstanceUi,

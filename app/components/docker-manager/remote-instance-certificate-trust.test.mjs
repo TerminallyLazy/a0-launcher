@@ -34,7 +34,7 @@ test('every action the certificate trust flow calls is wired through preload and
   const manager = await readFile(new URL('../../docker_manager.js', import.meta.url), 'utf8');
   const actions = manager.slice(manager.indexOf('window.dockerManagerActions = {'));
   const actionList = actions.slice(0, actions.indexOf('\n};'));
-  for (const name of ['certificateTrustRestartRequired', 'restartLauncher']) {
+  for (const name of ['addRemoteInstance', 'updateRemoteInstance']) {
     assert.match(preload, new RegExp(`\\b${name}:`), `${name} missing from preload`);
     assert.match(actionList, new RegExp(`\\b${name}\\b`), `${name} missing from dockerManagerActions`);
   }

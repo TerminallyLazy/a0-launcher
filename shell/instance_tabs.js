@@ -41,44 +41,13 @@ function normalizeInstanceFavicon(value) {
     && Buffer.byteLength(match[2], 'base64') <= MAX_INSTANCE_FAVICON_BYTES ? value : '';
 }
 
-async function loadInstanceFavicon(value, pageUrl, fetchImage) {
-  try {
-    if (typeof value !== 'string' || value.length > 96 * 1024) return '';
-    const url = new URL(value);
-    if (url.protocol === 'data:') {
-      if (!/^data:image\//i.test(value)) return '';
-    } else if (!parseHttpUrl(value) || url.origin !== new URL(pageUrl).origin) {
-      return '';
-    }
-    // Electron's session fetch rejects data URLs; Node can decode them locally.
-    const response = await (url.protocol === 'data:' ? fetch : fetchImage)(value, {
-      credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(5000)
-    });
-    const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    if (!response.ok || !INSTANCE_FAVICON_TYPES.has(type)) {
-      await response.body?.cancel();
-      return '';
-    }
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-      size += chunk.length;
-      if (size > MAX_INSTANCE_FAVICON_BYTES) return '';
-      chunks.push(chunk);
-    }
-    return normalizeInstanceFavicon(`data:${type};base64,${Buffer.concat(chunks).toString('base64')}`);
-  } catch {
-    return '';
-  }
-}
-
 function parseHttpUrl(value) {
   if (typeof value !== 'string') {
     return null;
   }
 
   const trimmed = value.trim();
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > 16384 || /[\x00-\x1F\x7F]/.test(trimmed)) {
     return null;
   }
 
@@ -97,7 +66,7 @@ function parseHttpUrl(value) {
     return null;
   }
 
-  if (!url.hostname) {
+  if (!url.hostname || url.port === '0' || url.href.length > 16384) {
     return null;
   }
 
@@ -143,50 +112,19 @@ function instanceUiSectionScript(section) {
   }))()`;
 }
 
-function hasAllowedLocalPort(url) {
-  if (!url.port) {
-    return true;
-  }
-
-  const port = Number(url.port);
-  return Number.isInteger(port) && port > 0 && port <= 65535;
-}
-
 function isAllowedLocalInstanceUrl(value) {
-  const url = parseHttpUrl(value);
-  if (!url) {
-    return false;
-  }
-
-  const hostname = url.hostname.toLowerCase();
-  const isLocalhost =
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '[::1]' ||
-    hostname === '::1';
-  return isLocalhost && hasAllowedLocalPort(url);
+  return ['localhost', '127.0.0.1', '[::1]'].includes(parseHttpUrl(value)?.hostname);
 }
 
 function isAllowedRemoteInstanceUrl(value) {
   return Boolean(parseHttpUrl(value));
 }
 
-function urlsShareOrigin(left, right) {
-  try {
-    const a = new URL(String(left || ''));
-    const b = new URL(String(right || ''));
-    return a.origin === b.origin;
-  } catch {
-    return false;
-  }
-}
-
 function isAllowedInstanceTabNavigationUrl(tab, value) {
-  const safeTab = tab && typeof tab === 'object' ? tab : {};
-  const normalized = normalizeHttpUrl(value);
-  if (!normalized) return false;
-  const validator = safeTab.kind === 'remote' ? isAllowedRemoteInstanceUrl : isAllowedLocalInstanceUrl;
-  return validator(normalized) && urlsShareOrigin(safeTab.url, normalized);
+  const initial = parseHttpUrl(tab?.url);
+  const destination = parseHttpUrl(value);
+  if (!initial || !destination || initial.origin !== destination.origin) return false;
+  return tab.kind === 'remote' || (tab.kind === 'local' && isAllowedLocalInstanceUrl(initial.href));
 }
 
 function makeTabKey(target) {
@@ -200,124 +138,73 @@ function makeTabKey(target) {
 }
 
 function webUiLoginRequestForTarget(target, credentials) {
-  const safeTarget = target && typeof target === 'object' ? target : {};
-  const safeCredentials = credentials && typeof credentials === 'object' ? credentials : {};
-  const kind = typeof safeTarget.kind === 'string' ? safeTarget.kind : '';
-  const hasTargetId =
-    (kind === 'local' && !!safeTarget.containerId) ||
-    (kind === 'remote' && !!safeTarget.instanceId);
-  if (!hasTargetId) return null;
-
-  const url = parseHttpUrl(safeTarget.url);
-  if (!url) return null;
-  const canPostLogin = isAllowedLocalInstanceUrl(url.href) || (kind === 'remote' && url.protocol === 'https:');
-  if (!canPostLogin) return null;
-
-  const username = typeof safeCredentials.username === 'string' ? safeCredentials.username.trim() : '';
-  const password = typeof safeCredentials.password === 'string' ? safeCredentials.password : '';
+  if (!cliCredentialsAllowedForTarget(target)) return null;
+  const username = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
+  const password = typeof credentials?.password === 'string' ? credentials.password : '';
   if (!username || !password) return null;
 
-  const next = `${url.pathname || '/'}${url.search || ''}` || '/';
+  const url = new URL(target.url);
+  const next = url.pathname + url.search;
   return {
     url: new URL('/login', url).href,
     body: new URLSearchParams({ username, password, next }).toString()
   };
 }
 
-function loginCredentialsFromRequest(tab, details) {
-  const request = details && typeof details === 'object' ? details : {};
-  const loginUrl = parseHttpUrl(request.url);
-  if (
-    request.method !== 'POST' ||
-    request.resourceType !== 'mainFrame' ||
-    loginUrl?.pathname !== '/login' ||
-    !cliCredentialsAllowedForTarget(tab) ||
-    !isAllowedInstanceTabNavigationUrl(tab, loginUrl.href)
-  ) {
-    return null;
-  }
-
-  const chunks = [];
-  let size = 0;
-  for (const upload of Array.isArray(request.uploadData) ? request.uploadData : []) {
-    if (!Buffer.isBuffer(upload?.bytes)) return null;
-    size += upload.bytes.length;
-    if (size > 8192) return null;
-    chunks.push(upload.bytes);
-  }
-  if (!chunks.length) return null;
-
-  const form = new URLSearchParams(Buffer.concat(chunks, size).toString('utf8'));
-  const username = String(form.get('username') || '').trim();
-  const password = String(form.get('password') || '');
-  if (!username || username.length > 256 || !password || password.length > 4096) return null;
-  return { username, password };
-}
-
-function instanceLoginRedirectSucceeded(tab, details) {
-  const request = details && typeof details === 'object' ? details : {};
-  const loginUrl = parseHttpUrl(request.url);
-  const redirectUrl = parseHttpUrl(request.redirectURL);
-  const statusCode = Number(request.statusCode);
-  return Boolean(
-    request.method === 'POST' &&
-    request.resourceType === 'mainFrame' &&
-    loginUrl?.pathname === '/login' &&
-    statusCode >= 300 &&
-    statusCode < 400 &&
-    redirectUrl?.pathname !== '/login' &&
-    isAllowedInstanceTabNavigationUrl(tab, redirectUrl?.href)
-  );
-}
-
-function credentialSavePromptDecision(value) {
-  let url;
-  try {
-    url = new URL(String(value || ''));
-  } catch {
-    return null;
-  }
-
-  if (
-    url.protocol !== 'a0-credential-prompt:' ||
-    url.username ||
-    url.password ||
-    url.port ||
-    (url.pathname && url.pathname !== '/') ||
-    url.search ||
-    url.hash
-  ) {
-    return null;
-  }
-
-  if (url.hostname === 'save') return true;
-  if (url.hostname === 'not-now') return false;
-  return null;
+// The worker alone makes the /login POST and never follows a redirect.
+// Redirects which preserve the POST (307/308) cannot authenticate the tab.
+function instanceLoginRedirectSucceeded(target, statusCode, destination) {
+  if (![301, 302, 303].includes(statusCode) || !cliCredentialsAllowedForTarget(target)) return false;
+  const redirect = parseHttpUrl(destination);
+  return Boolean(redirect && redirect.pathname !== '/login' &&
+    isAllowedInstanceTabNavigationUrl(target, redirect.href));
 }
 
 function instanceTabLoginRecoveryTarget(tab, loginUrl) {
-  const safeTab = tab && typeof tab === 'object' ? tab : {};
   const login = parseHttpUrl(loginUrl);
-  if (!login || login.pathname !== '/login') return null;
-
-  const previous = parseHttpUrl(safeTab.url);
-  const returnUrl = previous && previous.origin === login.origin && previous.pathname !== '/login'
-    ? previous
-    : new URL('/', login);
-  return { ...safeTab, url: returnUrl.href };
+  if (login?.pathname !== '/login' || !cliCredentialsAllowedForTarget(tab) ||
+      !isAllowedInstanceTabNavigationUrl(tab, login.href)) return null;
+  const previous = new URL(tab.url);
+  const url = previous.pathname === '/login' ? new URL('/', previous).href : previous.href;
+  return { ...tab, url };
 }
 
 function cliCredentialsAllowedForTarget(target) {
-  const safeTarget = target && typeof target === 'object' ? target : {};
-  const kind = typeof safeTarget.kind === 'string' ? safeTarget.kind : '';
-  const hasTargetId =
-    (kind === 'local' && !!safeTarget.containerId) ||
-    (kind === 'remote' && !!safeTarget.instanceId);
-  if (!hasTargetId) return false;
+  const remote = target?.kind === 'remote';
+  if (!remote && target?.kind !== 'local') return false;
+  const id = remote ? target.instanceId : target.containerId;
+  if (typeof id !== 'string' || !id.trim()) return false;
+  const url = parseHttpUrl(target.url);
+  return Boolean(url && (isAllowedLocalInstanceUrl(url.href) || (remote && url.protocol === 'https:')));
+}
 
-  const url = parseHttpUrl(safeTarget.url);
-  if (!url) return false;
-  return isAllowedLocalInstanceUrl(url.href) || (kind === 'remote' && url.protocol === 'https:');
+// The terminal, gateway and browser all use the same origin check. Snapshot
+// the requested identity before the asynchronous secret-store read and verify
+// the saved remote again afterwards. A URL edit cannot inherit the old login.
+async function resolveInstanceCredentials(target, manager) {
+  if (!cliCredentialsAllowedForTarget(target)) return null;
+  const { kind, url } = target;
+  const remote = kind === 'remote';
+  const id = (remote ? target.instanceId : target.containerId).trim();
+  if (!remote && !/^[a-f0-9]{1,128}$/i.test(id)) return null;
+
+  let credentials = null;
+  try {
+    credentials = remote
+      ? await manager.getRemoteInstanceCredentials(id)
+      : await manager.getLocalInstanceCredentials(id);
+  } catch (error) {
+    if (['CREDENTIAL_STORAGE_UNAVAILABLE', 'CREDENTIALS_UNREADABLE'].includes(error?.code)) throw error;
+  }
+  const saved = remote ? await manager.getRemoteInstance(id) : null;
+  if (kind !== target.kind || id !== (remote ? target.instanceId : target.containerId)?.trim() ||
+      !isAllowedInstanceTabNavigationUrl({ kind, url }, target.url) ||
+      (remote && (saved?.id !== id || !isAllowedInstanceTabNavigationUrl({ kind, url }, saved.url)))) {
+    const error = new Error('This Instance URL changed. Open the Instance again.');
+    error.code = 'INSTANCE_CHANGED';
+    throw error;
+  }
+  return credentials;
 }
 
 function makeTabsSnapshot(tabs, activeTabId) {
@@ -373,45 +260,6 @@ function reorderAttachedInstanceTabs(tabs, orderedIds) {
   return reordered;
 }
 
-function findInstanceTabByWebContents(tabs, webContents) {
-  const source = tabs instanceof Map ? tabs.values() : [];
-  for (const tab of source) {
-    if (tab?.view?.webContents === webContents || tab?.detachedWindow?.webContents === webContents) {
-      return tab;
-    }
-  }
-  return null;
-}
-
-function instanceContextMenuActions(params) {
-  const safeParams = params && typeof params === 'object' ? params : {};
-  const editFlags = safeParams.editFlags && typeof safeParams.editFlags === 'object' ? safeParams.editFlags : {};
-  const hasSelection = typeof safeParams.selectionText === 'string' && safeParams.selectionText.length > 0;
-  const actions = [];
-
-  if (editFlags.canUndo) actions.push('undo');
-  if (editFlags.canRedo) actions.push('redo');
-  if (actions.length && (editFlags.canCut || editFlags.canCopy || hasSelection || editFlags.canPaste || editFlags.canDelete)) {
-    actions.push('separator');
-  }
-  if (editFlags.canCut) actions.push('cut');
-  if (editFlags.canCopy || hasSelection) actions.push('copy');
-  if (editFlags.canPaste) actions.push('paste');
-  if (editFlags.canDelete) actions.push('delete');
-  if (editFlags.canSelectAll && (safeParams.isEditable || hasSelection)) {
-    if (actions.length) actions.push('separator');
-    actions.push('selectAll');
-  }
-
-  return actions;
-}
-
-function reloadInstanceWebContents(webContents) {
-  if (!webContents || webContents.isDestroyed?.()) return false;
-  webContents.reloadIgnoringCache();
-  return true;
-}
-
 function isInstanceTabReloadShortcut(input) {
   return input?.type === 'keyDown' && input.key === 'F5';
 }
@@ -429,12 +277,12 @@ function instanceTabZoomDelta(input, platform = process.platform) {
 }
 
 function instanceTabShortcutTarget(input, tabs, activeTabId, platform = process.platform) {
-  if (input?.type !== 'keyDown' || input.alt) return null;
+  if (input?.type !== 'keyDown' || input.alt || typeof input.key !== 'string') return null;
   const cycle = input.key === 'Tab' && input.control && !input.meta;
   const numberModifier = platform === 'darwin'
     ? input.meta && !input.control
     : input.control && !input.meta;
-  const digit = input.code?.match(/^Digit([1-9])$/)?.[1] || input.key;
+  const digit = (typeof input.code === 'string' && input.code.match(/^Digit([1-9])$/)?.[1]) || input.key;
   const numbered = numberModifier && !input.shift && /^[1-9]$/.test(digit);
   if (!cycle && !numbered) return null;
 
@@ -447,28 +295,30 @@ function instanceTabShortcutTarget(input, tabs, activeTabId, platform = process.
   return ids[Number(digit) - 1] ?? null;
 }
 
-function embeddedInstanceContentBounds(bounds, viewport, zoomFactor) {
-  const width = Math.max(0, Math.floor(bounds.width));
-  const height = Math.max(0, Math.floor(bounds.height));
-  // DOM coordinates are CSS pixels; native view bounds use device-independent pixels.
-  const x = Math.min(width, Math.max(0, Math.round(viewport.x * zoomFactor)));
-  const y = Math.min(height, Math.max(0, Math.round(viewport.y * zoomFactor)));
-  return { x, y, width: width - x, height: height - y };
-}
-
-function detachedInstanceContentBounds(bounds, visible = true) {
-  if (!visible) return { x: 0, y: 0, width: 0, height: 0 };
-  const width = Math.max(0, Math.floor(Number(bounds?.width) || 0));
-  const height = Math.max(0, Math.floor(Number(bounds?.height) || 0));
-  const headerHeight = Math.min(47, height);
-  return { x: 0, y: headerHeight, width, height: height - headerHeight };
+// Native windows, detached headers and the embedded Instance can all
+// produce key events. Resolve the sender to its currently visible tab before
+// dispatch. Hidden pages must never redirect another window's input.
+function instanceShortcutAction(surface, input, tabs, activeTabId, bounds, platform = process.platform) {
+  const main = surface === 'main';
+  const tab = tabs.get(main ? activeTabId : surface);
+  const visible = tab && !tab.browser.isDestroyed() && !(tab.loading && !tab.canReload) &&
+    (tab.detached ? !main && tab.detachedContentVisible !== false : tab.id === activeTabId && !!bounds);
+  if (visible) {
+    const delta = instanceTabZoomDelta(input, platform);
+    if (delta !== null) return { type: 'zoom', tab, delta };
+    if (isInstanceTabReloadShortcut(input)) return { type: 'reload', tab };
+  }
+  if ((main && !activeTabId) || (visible && !tab.detached)) {
+    const id = instanceTabShortcutTarget(input, tabs, activeTabId, platform);
+    if (id !== null) return { type: 'select', id };
+  }
+  return null;
 }
 
 module.exports = {
   normalizeInstanceColor,
   normalizeInstanceIcon,
   normalizeInstanceFavicon,
-  loadInstanceFavicon,
   normalizeHttpUrl,
   instanceUiSectionUrl,
   instanceUiSectionScript,
@@ -477,19 +327,14 @@ module.exports = {
   isAllowedInstanceTabNavigationUrl,
   makeTabKey,
   webUiLoginRequestForTarget,
-  loginCredentialsFromRequest,
   instanceLoginRedirectSucceeded,
-  credentialSavePromptDecision,
   instanceTabLoginRecoveryTarget,
   cliCredentialsAllowedForTarget,
+  resolveInstanceCredentials,
   makeTabsSnapshot,
   reorderAttachedInstanceTabs,
-  findInstanceTabByWebContents,
-  instanceContextMenuActions,
-  reloadInstanceWebContents,
   isInstanceTabReloadShortcut,
   instanceTabZoomDelta,
   instanceTabShortcutTarget,
-  embeddedInstanceContentBounds,
-  detachedInstanceContentBounds
+  instanceShortcutAction
 };

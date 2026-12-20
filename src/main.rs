@@ -1,0 +1,716 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod content;
+mod credentials;
+mod desktop;
+mod instance;
+mod paths;
+mod permissions;
+mod updater;
+mod view;
+mod worker;
+
+use anyhow::{Context, Result, bail};
+use rune::{
+    App, AppHandle, AppSpec, CloseResponse, NativeView, SharedWindowSpec, Tx, WindowHandle,
+    WindowOptions,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use worker::{Resources, Worker};
+use wry::{WebContext, WebView, WebViewBuilder};
+
+const APP_ID: &str = "ai.agent0.launcher";
+const TITLE: &str = "Agent Zero Launcher";
+const MAIN: &str = "main";
+
+// WebView2 needs a writable user data folder even for InPrivate profiles.
+// The other engines create an ephemeral store per view.
+fn browser_builder(context: &mut Option<WebContext>) -> WebViewBuilder<'_> {
+    match context {
+        Some(ctx) => WebViewBuilder::new_with_web_context(ctx),
+        None => WebViewBuilder::new(),
+    }
+}
+
+fn mount_browser(builder: WebViewBuilder<'_>, slot: &NativeView) -> Result<WebView> {
+    #[cfg(target_os = "macos")]
+    let web = builder.build_as_child(slot)?;
+    // Rune already supplies a dedicated child HWND. The normal WebView2
+    // builder subclasses that HWND and resizes the controller on WM_SIZE.
+    #[cfg(windows)]
+    let web = builder.build(slot)?;
+    #[cfg(target_os = "linux")]
+    let web = {
+        use rune::raw_window_handle::{
+            HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
+        };
+        let handle = slot.window_handle()?;
+        let RawWindowHandle::Xcb(xcb) = handle.as_raw() else {
+            bail!("Launcher needs an X11 or XWayland native slot");
+        };
+        // SAFETY: XCB and Xlib use the same server-side XID. Wry takes the
+        // XID on GTK's connection to the same display, never an XCB pointer.
+        // Keep the original borrow live through construction. Surface owns
+        // the Rune slot until after the Wry child has been destroyed.
+        let xid = XlibWindowHandle::new(xcb.window.get().into());
+        let xlib = unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xlib(xid)) };
+        builder.build_as_child(&xlib)?
+    };
+    Ok(web)
+}
+
+/// The Rune slot owns its native parent. Drop the child before that parent.
+#[derive(Default)]
+struct Surface {
+    web: Option<WebView>,
+    slot: NativeView,
+}
+
+#[derive(Default)]
+struct Document {
+    surface: Surface,
+    window: Option<WindowHandle>,
+    picker: Option<(u64, Value)>,
+    opening: Option<(u64, Instant)>,
+}
+
+struct Instance {
+    surface: Surface,
+    origin: String,
+    pending: Option<(u64, Value)>,
+    detached: bool,
+    visible: bool,
+}
+
+#[derive(Default)]
+struct State {
+    app: Option<AppHandle<State>>,
+    worker: Option<Worker>,
+    resources: Option<Resources>,
+    root: Option<PathBuf>,
+    documents: HashMap<String, Document>,
+    instances: HashMap<String, Instance>,
+    browser_context: Option<WebContext>,
+    active: Option<(String, f32, f32)>,
+    splash: view::Splash,
+    shortcut: Option<rune::ShortcutId>,
+    closing: bool,
+    smoke_pass: Option<Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+}
+
+impl State {
+    fn start(&mut self, window: WindowHandle, smoke: bool) -> Result<()> {
+        let resources = Resources::locate(smoke)?;
+        let worker = Worker::launch(&resources, self.app.clone().unwrap())?;
+        if cfg!(windows) {
+            self.browser_context = Some(WebContext::new(Some(resources.data.join("WebView2"))));
+        }
+        self.resources = Some(resources);
+        self.worker = Some(worker);
+        self.documents.insert(
+            MAIN.into(),
+            Document {
+                window: Some(window),
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
+    fn fail(&mut self, message: &str) {
+        eprintln!("[launcher] {message}");
+        self.splash.error = Some(message.to_string());
+        self.root = None;
+        // A fatal primary/transport failure must not leave hidden gateway
+        // leases or a global shortcut active behind the error screen.
+        if let Some(worker) = &self.worker {
+            worker.pipe.send(json!({"type":"shutdown"}));
+        }
+        if self.shortcut.is_some() {
+            let _ = desktop::shortcut(self, false);
+        }
+        self.instances.clear();
+        let windows: Vec<_> = self
+            .documents
+            .keys()
+            .filter(|k| *k != MAIN)
+            .cloned()
+            .collect();
+        for key in windows {
+            self.close_window(&key);
+        }
+    }
+
+    fn pipe(&self) -> worker::Pipe {
+        self.worker.as_ref().unwrap().pipe.clone()
+    }
+
+    fn invoke_startup(&self, action: &str) {
+        self.pipe()
+            .send(json!({"type":"invoke", "surface":"startup", "action":action, "id":1}));
+    }
+
+    fn receive(&mut self, message: Value, tx: &mut Tx) -> bool {
+        if self.closing || self.splash.error.is_some() {
+            return false;
+        }
+        let surface = message["surface"].as_str().unwrap_or_default();
+        let payload = &message["payload"];
+        let action = message["action"].as_str().unwrap_or_default();
+        let id = message["id"].as_u64();
+        match message["type"].as_str() {
+            Some("event" | "reply") if surface != "startup" => {
+                if let Some(web) = self
+                    .documents
+                    .get(surface)
+                    .and_then(|d| d.surface.web.as_ref())
+                {
+                    // Serialize exactly one JSON argument, never interpolate script text
+                    // from a response or from a user-provided tab name.
+                    let _ = web.evaluate_script(&format!("window.__a0Receive?.({message})"));
+                }
+                false
+            }
+            Some("native") => {
+                if action == "dialog"
+                    && let Some(id) = id
+                {
+                    let owner = payload["owner"].as_str().unwrap_or(MAIN);
+                    // File dialogs use the window of the current Rune transaction.
+                    // AppHandle updates start on the primary window, so defer a
+                    // secondary picker to its owner's next frame.
+                    if owner == MAIN {
+                        desktop::choose(tx, self.pipe(), Some(id), payload);
+                    } else if let Some(doc) = self.documents.get_mut(owner)
+                        && doc.picker.is_none()
+                    {
+                        doc.picker = Some((id, payload.clone()));
+                        return true;
+                    } else {
+                        self.pipe()
+                            .reply(Some(id), Err("The owning window is unavailable.".into()));
+                    }
+                    return false;
+                }
+                if matches!(action, "instance.detach" | "tag.open")
+                    && let Some(id) = id
+                {
+                    let key = payload["id"].as_str().unwrap_or_default();
+                    if let Err(error) = self.open_window(key, id, payload, action == "tag.open", tx)
+                    {
+                        self.pipe().reply(Some(id), Err(error.to_string()));
+                    }
+                    return true;
+                }
+                if action == "instance.create"
+                    && let Some(id) = id
+                {
+                    if let Err(e) = self.create_instance(id, payload) {
+                        self.pipe().reply(Some(id), Err(e.to_string()));
+                    } else {
+                        Self::mount_after_frame(tx);
+                    }
+                    return true;
+                }
+                let result = self.native(action, payload, tx);
+                if let Err(e) = &result
+                    && id.is_none()
+                {
+                    eprintln!("[launcher] {action}: {e}");
+                }
+                self.pipe().reply(id, result.map_err(|e| e.to_string()));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn create_instance(&mut self, request: u64, data: &Value) -> Result<()> {
+        let id = data["id"].as_str().context("Missing tab ID")?;
+        if !valid_tab(id) || self.instances.contains_key(id) {
+            bail!("Invalid or duplicate tab ID");
+        }
+        self.instances.insert(
+            id.to_owned(),
+            Instance {
+                surface: Surface::default(),
+                origin: data["url"]
+                    .as_str()
+                    .context("Missing Instance URL")?
+                    .to_string(),
+                pending: Some((request, data.clone())),
+                detached: false,
+                visible: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn native(&mut self, action: &str, p: &Value, tx: &mut Tx) -> Result<Value> {
+        let key = p["id"].as_str().unwrap_or_default();
+        match action {
+            "startup.status" => {
+                self.splash.status = p["message"].as_str().unwrap_or_default().into()
+            }
+            "startup.update" => self.splash.update = p.clone(),
+            "startup.error" => {
+                self.fail(p["message"].as_str().unwrap_or("Launcher failed to start."))
+            }
+            "startup.open" => {
+                let root = PathBuf::from(p["root"].as_str().context("Missing content path")?)
+                    .canonicalize()?;
+                if !root.join("index.html").is_file() {
+                    bail!("Missing Launcher content");
+                }
+                self.root = Some(root);
+                Self::mount_after_frame(tx);
+            }
+            "instance.command" => {
+                let tab = self.instances.get(key).context("Instance closed")?;
+                if p["action"] == "focus" {
+                    // Layout and focus may arrive in the same redraw. Wry cannot
+                    // focus a WKWebView while its slot has no parent window.
+                    if !tab.detached {
+                        tx.focus_when_shown(key, false);
+                    }
+                    return Ok(Value::Bool(true));
+                }
+                let web = tab.surface.web.as_ref().context("Instance is not ready")?;
+                return instance::command(web, &tab.origin, p);
+            }
+            "instance.layout" => {
+                let bounds = &p["bounds"];
+                self.active = match (bounds["x"].as_f64(), bounds["y"].as_f64()) {
+                    (Some(x), Some(y)) if valid_tab(key) && x >= 0.0 && y >= 0.0 => {
+                        Some((key.to_owned(), x.round() as f32, y.round() as f32))
+                    }
+                    _ => None,
+                };
+            }
+            "instance.visibility" => {
+                self.instances
+                    .get_mut(key)
+                    .context("Instance closed")?
+                    .visible = p["visible"] == true;
+            }
+            "instance.reattach" => {
+                self.instances
+                    .get_mut(key)
+                    .context("Instance closed")?
+                    .detached = false;
+                self.close_window(key);
+                self.focus(MAIN);
+            }
+            "instance.close" => {
+                self.close_window(key);
+                if let Some(tab) = self.instances.remove(key)
+                    && let Some((request, _)) = tab.pending
+                {
+                    self.pipe()
+                        .reply(Some(request), Err("Instance closed".into()));
+                }
+            }
+            "window.focus" => self.focus(key),
+            "tag.close" if key.starts_with("tag-") => self.close_window(key),
+            "tag.resize" if key.starts_with("tag-") => {
+                if let Some(handle) = self.documents.get(key).and_then(|d| d.window.as_ref()) {
+                    handle.resize_instant((690., if p["expanded"] == true { 270. } else { 170. }));
+                }
+            }
+            "tag.render" if key.starts_with("tag-") => {
+                let method = match p["view"].as_str() {
+                    Some("overlay") => "renderA0TagOverlay",
+                    Some("composer") => "renderA0TagComposer",
+                    Some("attachments") => "renderA0TagAttachments",
+                    Some("microphone") => "renderA0TagMicrophone",
+                    Some("microphoneStatus") => "renderA0TagMicrophoneStatus",
+                    Some("closeMenu") => "closeA0TagAttachmentMenu",
+                    _ => bail!("Invalid A0 Tag view"),
+                };
+                let web = self
+                    .documents
+                    .get(key)
+                    .and_then(|doc| doc.surface.web.as_ref())
+                    .context("A0 Tag closed")?;
+                web.evaluate_script(&format!("window.{method}?.({})", p["data"]))?;
+            }
+            "tag.copy" => {
+                if let Some(text) = p["text"].as_str().filter(|s| s.len() <= 64 * 1024) {
+                    tx.copy(text.to_owned());
+                }
+            }
+            "tag.shortcut" => return desktop::shortcut(self, p["enabled"] == true),
+            "openPath" => tx.open_path(p["path"].as_str().context("Missing file")?)?,
+            "openExternal" => tx.open_url(p["url"].as_str().context("Missing URL")?)?,
+            "confirmUpdate" => return Ok(Value::Bool(desktop::confirm_update(p))),
+            "app.quit" => tx.request_quit(),
+            "app.restart" => tx.request_relaunch(),
+            "smoke.finish" if self.smoke_pass.is_some() => {
+                let pass = p["ok"] == true;
+                self.smoke_pass
+                    .as_ref()
+                    .unwrap()
+                    .store(pass, Ordering::Release);
+                eprintln!("[smoke] {}", if pass { "passed" } else { "failed" });
+                tx.request_quit();
+            }
+            _ => bail!("Unsupported native action"),
+        }
+        Ok(Value::Bool(true))
+    }
+
+    fn open_window(&mut self, key: &str, id: u64, p: &Value, tag: bool, tx: &mut Tx) -> Result<()> {
+        if self.documents.contains_key(key)
+            || (if tag {
+                !key.starts_with("tag-")
+            } else {
+                !valid_tab(key)
+            })
+        {
+            bail!("Invalid window key");
+        }
+        if !tag && self.instances.get(key).context("Instance closed")?.detached {
+            bail!("Instance already detached");
+        }
+        let title = if tag {
+            "A0 Tag"
+        } else {
+            p["title"].as_str().unwrap_or("Agent Zero")
+        };
+        let interactive = p["interactive"] == true;
+        let size = if tag {
+            if p["composer"] == true {
+                (690., 170.)
+            } else if interactive {
+                (390., 226.)
+            } else {
+                (390., 92.)
+            }
+        } else {
+            (1280., 900.)
+        };
+        let mut spec = SharedWindowSpec::new(format!("{key}:{id}"), title, size, view::view)
+            .poll(Self::poll)
+            .on_close(Self::closed)
+            .on_focus(Self::focus_changed)
+            .centered();
+        if tag {
+            spec = spec
+                .min_size(size)
+                .resize_anchor(rune::ResizeAnchor::Bottom)
+                .options(
+                    WindowOptions::default()
+                        .borderless(true)
+                        .resizable(false)
+                        .always_on_top(true)
+                        .click_through(!interactive),
+                );
+            if p["composer"] != true {
+                spec = spec.open_inactive();
+            }
+        } else {
+            spec = spec.min_size((640., 480.));
+        }
+        let window = tx.open_shared_window(spec);
+        tx.wake_after(Duration::from_secs(15));
+        self.documents.insert(
+            key.into(),
+            Document {
+                window: Some(window),
+                opening: Some((id, Instant::now() + Duration::from_secs(15))),
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
+    // Use a distinct Rune key for each detach. A late close notification
+    // from a previous header must not release a newly detached tab.
+    fn document_key<'a>(&self, window: &'a str) -> Option<&'a str> {
+        let (key, _) = window.split_once(':')?;
+        let handle = self.documents.get(key)?.window.as_ref()?;
+        (handle.key() == window).then_some(key)
+    }
+
+    fn document_ready(&mut self, key: &str, request: Option<u64>) -> bool {
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
+        if self.closing || doc.opening.map(|(id, _)| id) != request {
+            return false;
+        }
+        if let Some((id, _)) = doc.opening.take() {
+            if let Some(tab) = self.instances.get_mut(key) {
+                // Keep the live view attached until its new header is ready.
+                tab.detached = true;
+                tab.visible = true;
+            }
+            self.pipe().reply(Some(id), Ok(Value::Bool(true)));
+        }
+        self.pipe().event("document.ready", json!({"surface":key}));
+        true
+    }
+
+    fn remove_document(&mut self, key: &str) -> Option<Document> {
+        let mut doc = self.documents.remove(key)?;
+        if let Some((id, _)) = doc.opening {
+            self.pipe()
+                .reply(Some(id), Err("Could not open the new window.".into()));
+        }
+        if let Some((id, _)) = doc.picker.take() {
+            self.pipe()
+                .reply(Some(id), Ok(json!({"canceled":true,"filePaths":[]})));
+        }
+        Some(doc)
+    }
+
+    fn close_window(&mut self, key: &str) {
+        if key != MAIN
+            && let Some(doc) = self.remove_document(key)
+            && let Some(win) = doc.window
+        {
+            win.close();
+        }
+    }
+
+    fn closed(s: &mut Self, tx: &mut Tx) {
+        let Some(key) = tx.window_key().and_then(|k| s.document_key(k)) else {
+            return;
+        };
+        if s.remove_document(key).is_some_and(|d| d.opening.is_none()) && !s.closing {
+            s.pipe()
+                .event("window.closed", Value::String(key.to_string()));
+        }
+    }
+
+    fn focus_changed(s: &mut Self, focused: bool, tx: &mut Tx) {
+        if !focused
+            && let Some(key) = tx
+                .window_key()
+                .and_then(|k| s.document_key(k))
+                .filter(|k| k.starts_with("tag-"))
+        {
+            s.pipe().event("tag.blur", Value::String(key.into()));
+        }
+    }
+
+    fn focus(&self, key: &str) {
+        if let Some(doc) = self.documents.get(key) {
+            if let Some(window) = &doc.window {
+                window.show();
+                window.focus();
+            }
+            if doc.surface.slot.in_window()
+                && let Some(web) = &doc.surface.web
+            {
+                let _ = web.focus();
+            }
+        }
+    }
+
+    fn mount_after_frame(tx: &mut Tx) {
+        tx.after_presented(|s: &mut Self, _, tx| {
+            if !s.closing
+                && let Err(error) = s.mount(tx)
+            {
+                s.fail(&format!("Cannot open the Launcher interface. {error}"));
+            }
+        });
+    }
+
+    fn mount(&mut self, tx: &mut Tx) -> Result<bool> {
+        let Some(root) = &self.root else {
+            return Ok(false);
+        };
+        let resources = self.resources.as_ref().unwrap();
+        let pipe = self.pipe();
+        let mut pending = false;
+        let mut changed = false;
+        let mut failed = Vec::new();
+        for (key, doc) in &mut self.documents {
+            if let Some((_, deadline)) = doc.opening {
+                if Instant::now() >= deadline {
+                    failed.push(key.clone());
+                    continue;
+                }
+                tx.wake_after(deadline.saturating_duration_since(Instant::now()));
+            }
+            if doc.surface.web.is_some() {
+                continue;
+            }
+            if !doc.surface.slot.in_window() {
+                pending = true;
+                continue;
+            }
+            let assets = if key.starts_with("tag-") {
+                &resources.root
+            } else {
+                root
+            };
+            let app = self.app.clone().unwrap();
+            let target = key.clone();
+            let request = doc.opening.map(|(id, _)| id);
+            let created = content::create(
+                browser_builder(&mut self.browser_context),
+                &doc.surface.slot,
+                key,
+                assets,
+                pipe.clone(),
+                resources.smoke,
+                move || {
+                    let target = target.clone();
+                    app.update_if(move |state, _| state.document_ready(&target, request));
+                },
+            );
+            match created {
+                Ok(web) => doc.surface.web = Some(web),
+                Err(error) if key == MAIN => return Err(error),
+                Err(_) => failed.push(key.clone()),
+            }
+            changed = true;
+        }
+        for (key, tab) in &mut self.instances {
+            if tab.pending.is_none() {
+                continue;
+            }
+            if !tab.surface.slot.in_window() {
+                pending = true;
+                continue;
+            }
+            let (id, data) = tab.pending.take().unwrap();
+            let events = pipe.clone();
+            let send = Rc::new(move |event| events.event("instance.event", event));
+            let result = instance::create(
+                browser_builder(&mut self.browser_context),
+                &tab.surface.slot,
+                key,
+                &tab.origin,
+                &data,
+                send,
+            );
+            match result {
+                Ok(web) => {
+                    tab.surface.web = Some(web);
+                    tab.surface.slot.set_occupied(true);
+                    pipe.reply(Some(id), Ok(Value::Bool(true)));
+                }
+                Err(e) => pipe.reply(Some(id), Err(e.to_string())),
+            }
+            changed = true;
+        }
+        for key in failed {
+            self.close_window(&key);
+            changed = true;
+        }
+        if pending {
+            tx.wake_after(Duration::from_millis(16));
+        }
+        Ok(changed)
+    }
+
+    fn poll(s: &mut Self, _: f64, tx: &mut Tx) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            for _ in 0..64 {
+                if !gtk::events_pending() {
+                    break;
+                }
+                gtk::main_iteration_do(false);
+            }
+            tx.wake_after(Duration::from_millis(16));
+        }
+        if s.closing {
+            return false;
+        }
+        if let Some((id, options)) = tx
+            .window_key()
+            .and_then(|key| s.document_key(key))
+            .and_then(|key| s.documents.get_mut(key))
+            .and_then(|doc| doc.picker.take())
+        {
+            desktop::choose(tx, s.pipe(), Some(id), &options);
+        }
+        if let Some(deadline) = s.deadline {
+            if Instant::now() >= deadline || s.splash.error.is_some() {
+                eprintln!("[smoke] timed out or startup failed");
+                tx.request_quit();
+                return false;
+            }
+            tx.wake_after(Duration::from_millis(100));
+        }
+        match s.mount(tx) {
+            Ok(changed) => changed,
+            Err(error) => {
+                s.fail(&format!("Cannot open the Launcher interface. {error}"));
+                true
+            }
+        }
+    }
+}
+
+fn valid_tab(id: &str) -> bool {
+    id.strip_prefix("instance-tab-")
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|n| n > 0)
+}
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    desktop::init_linux();
+    #[cfg(target_os = "macos")]
+    rune::prewarm_gpu();
+    rune::set_app_id(APP_ID);
+    let smoke = std::env::args_os().any(|a| a == "--smoke-test");
+    let passed = Arc::new(AtomicBool::new(false));
+    let status = passed.clone();
+    let spec = AppSpec {
+        min_size: Some((800.0, 600.0)),
+        poll: Some(State::poll),
+        setup: Some(view::setup),
+        ..AppSpec::new(TITLE, (1280.0, 800.0), State::default, view::view)
+    };
+    let app = App::new(spec);
+    let handle = app.handle();
+    let ready = handle.clone();
+    app.init(move || State {
+        app: Some(handle),
+        smoke_pass: smoke.then_some(status),
+        deadline: smoke.then(|| Instant::now() + Duration::from_secs(45)),
+        ..Default::default()
+    })
+    .on_ready(move |window| {
+        let window = window.clone();
+        ready.update(move |s, _| {
+            if s.worker.is_none()
+                && let Err(error) = s.start(window, smoke)
+            {
+                s.fail(&error.to_string());
+            }
+        });
+    })
+    .on_close_request(|_, tx| {
+        tx.request_quit();
+        CloseResponse::Defer
+    })
+    .on_quit_cleanup(Duration::from_secs(10), |s, token, _| {
+        s.closing = true;
+        if let Some(worker) = &s.worker {
+            worker.shutdown(token);
+        }
+    })
+    .run();
+    if smoke && !passed.load(Ordering::Acquire) {
+        std::process::exit(1);
+    }
+}

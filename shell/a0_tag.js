@@ -9,8 +9,6 @@ const A0_TAG_MAX_JSONL_LINE = 1024 * 1024;
 const A0_TAG_MAX_CHILD_OUTPUT = 4 * 1024 * 1024;
 const A0_TAG_MICROPHONE_TIMEOUT_MS = 5 * 60 * 1000;
 const A0_TAG_MAX_ATTACHMENT_SELECTIONS = 16;
-const A0_TAG_COMPOSER_HEIGHT = 170;
-const A0_TAG_COMPOSER_MENU_HEIGHT = 270;
 const PROFILE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const ATTACHMENT_RE = /^\/a0\/usr\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 const GNOME_MEDIA_SCHEMA = 'org.gnome.settings-daemon.plugins.media-keys';
@@ -264,16 +262,29 @@ function parseA0TagComposerIntent(value) {
   }
 }
 
-async function getA0TagMicrophoneStatus(webContents) {
-  if (!webContents || webContents.isDestroyed?.() || typeof webContents.executeJavaScript !== 'function') {
+async function getA0TagMicrophoneStatus(browser) {
+  if (!browser || browser.isDestroyed?.() || typeof browser.executeJavaScript !== 'function') {
     throw tagError('A0_TAG_MICROPHONE_UNAVAILABLE', 'The selected Agent Zero Instance is not available for voice input.');
   }
-  const result = await webContents.executeJavaScript(`
+  const result = await browser.executeJavaScript(`
     (async () => {
       const { callJsonApi } = await import('/js/api.js');
-      return await callJsonApi('/plugins/_whisper_stt/status', {});
+      const status = await callJsonApi('/plugins/_whisper_stt/status', {});
+      return {
+        enabled: status?.enabled === true,
+        model: {
+          ready: status?.model?.ready === true,
+          loading: status?.model?.loading === true,
+          loaded_model: String(status?.model?.loaded_model || '').slice(0, 32)
+        },
+        config: { model_size: String(status?.config?.model_size || '').slice(0, 32) },
+        package: {
+          version: String(status?.package?.version || '').slice(0, 64),
+          error: String(status?.package?.error || '').slice(0, 256)
+        }
+      };
     })()
-  `, true);
+  `);
   const source = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
   return {
     enabled: source.enabled === true,
@@ -286,16 +297,25 @@ async function getA0TagMicrophoneStatus(webContents) {
   };
 }
 
-async function runA0TagMicrophone(webContents) {
-  if (!webContents || webContents.isDestroyed?.() || typeof webContents.executeJavaScript !== 'function') {
+async function runA0TagMicrophone(browser) {
+  if (!browser || browser.isDestroyed?.() || typeof browser.executeJavaScript !== 'function') {
     throw tagError('A0_TAG_MICROPHONE_UNAVAILABLE', 'The selected Agent Zero Instance is not available for voice input.');
   }
-  const result = await webContents.executeJavaScript(`
+  const result = await browser.executeJavaScript(`
     (async () => {
       const sessionKey = '__a0TagMicrophoneSessionV1';
       globalThis[sessionKey]?.cancel?.();
-      const { store } = await import('/plugins/_whisper_stt/webui/whisper-stt-store.js');
-      await store.ensureStatusLoaded({ force: true, suppressError: false });
+      // Closing the palette while the plugin loads must not start recording.
+      const loading = globalThis[sessionKey] = { cancel() { this.cancelled = true; } };
+      let store;
+      try {
+        ({ store } = await import('/plugins/_whisper_stt/webui/whisper-stt-store.js'));
+        if (loading.cancelled) return { cancelled: true };
+        await store.ensureStatusLoaded({ force: true, suppressError: false });
+        if (loading.cancelled) return { cancelled: true };
+      } finally {
+        if (globalThis[sessionKey] === loading) delete globalThis[sessionKey];
+      }
       if (!store.enabled) {
         globalThis.justToast?.('Whisper STT is disabled.', 'info');
         return { error: 'Whisper STT is disabled.' };
@@ -312,7 +332,7 @@ async function runA0TagMicrophone(webContents) {
             globalThis.toastFetchError = previousToastFetchError;
           }
           delete globalThis[sessionKey];
-          store.stop();
+          try { store.stop(); } catch { /* Already stopped. */ }
           resolve(payload);
         };
         const captureToast = (title, error) => {
@@ -327,8 +347,13 @@ async function runA0TagMicrophone(webContents) {
         );
         try {
           await store.handleMicrophoneClick(async (text, options) => {
-            finish({ text, sendImmediately: options?.sendImmediately === true });
+            const transcript = Array.from(String(text || '').trim()).slice(0, ${A0_TAG_MAX_QUERY_CODEPOINTS}).join('');
+            finish({ text: transcript, sendImmediately: options?.sendImmediately === true });
           });
+          if (settled) {
+            if (!globalThis[sessionKey]) store.stop();
+            return;
+          }
           if (!store.microphoneInput || store.micStatus === 'activating') {
             finish({ error: 'Failed to access the microphone. Please check browser permissions.' });
             return;
@@ -344,7 +369,7 @@ async function runA0TagMicrophone(webContents) {
         }
       });
     })()
-  `, true);
+  `);
   const source = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
   const normalized = {
     text: boundedText(String(source.text || '').trim(), A0_TAG_MAX_QUERY_CODEPOINTS),
@@ -358,16 +383,16 @@ async function runA0TagMicrophone(webContents) {
   return normalized;
 }
 
-async function cancelA0TagMicrophone(webContents) {
-  if (!webContents || webContents.isDestroyed?.() || typeof webContents.executeJavaScript !== 'function') return false;
-  return await webContents.executeJavaScript(`
+async function cancelA0TagMicrophone(browser) {
+  if (!browser || browser.isDestroyed?.() || typeof browser.executeJavaScript !== 'function') return false;
+  return await browser.executeJavaScript(`
     (async () => {
       const session = globalThis.__a0TagMicrophoneSessionV1;
       if (!session?.cancel) return false;
       session.cancel();
       return true;
     })()
-  `, true) === true;
+  `) === true;
 }
 
 function parseA0TagOverlayIntent(value) {
@@ -470,6 +495,7 @@ class GnomeA0TagShortcut {
   }
 
   cleanup() {
+    if (!this.supported) return;
     const paths = this._paths();
     if (paths?.includes(GNOME_SHORTCUT_PATH)) {
       this._run(
@@ -627,347 +653,251 @@ function runTaggedHeadless(options = {}) {
   });
 }
 
+let tagSurfaceSequence = 0;
+
+function notifyWorking(message) {
+  // Wayland can move focus away from the captured field even for an inactive
+  // window. A missing notification service must not interrupt the request.
+  if (process.platform !== 'linux') return;
+  const text = boundedText(message, 240).replace(/[<>&\x00-\x1f]/g, ' ');
+  childProcess.execFile('notify-send', [
+    '--urgency=low', '--expire-time=1800', '--', 'A0 Tag', text
+  ], { timeout: 3000, maxBuffer: 4096 }, () => {});
+}
+
 class A0TagOverlay {
   constructor(options = {}) {
-    this.BrowserWindow = options.BrowserWindow;
-    this.screen = options.screen;
-    this.clipboard = options.clipboard;
-    this.Notification = options.Notification;
+    this.native = options.native || require('./native');
     this.getMicrophoneStatus = options.getMicrophoneStatus;
     this.startMicrophone = options.startMicrophone;
     this.cancelMicrophone = options.cancelMicrophone;
     this.selectAttachments = options.selectAttachments;
-    this.assetPath = options.assetPath || path.join(__dirname, 'a0_tag_overlay.html');
+    this.notify = options.notify || notifyWorking;
     this.suppressWorkingWindow = options.suppressWorkingWindow ?? (
       process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland'
     );
-    this.fixedComposerCanvas = options.fixedComposerCanvas ?? (
-      process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland'
-    );
-    this.window = null;
-    this.copyText = '';
-    this.hideTimer = null;
-    this.notification = null;
-    this.composerPromise = null;
-    this.composerResolver = null;
+    this.surface = null;
     this.microphoneTask = null;
-    this.composerAttachments = [];
   }
 
   showStatus(message) {
+    this.destroy();
     if (this.suppressWorkingWindow) {
-      this.destroy();
-      try {
-        if (this.Notification?.isSupported?.() !== false && typeof this.Notification === 'function') {
-          this.notification = new this.Notification({
-            title: 'A0 Tag',
-            body: boundedText(message, 240),
-            silent: true
-          });
-          this.notification.show?.();
-        }
-      } catch {
-        this.notification = null;
-      }
+      this.notify(boundedText(message, 240));
       return;
     }
-    this._show({ kind: 'working', title: 'Agent Zero', message, copyable: false }, false);
+    this._open('overlay', { kind: 'working', title: 'Agent Zero', message, copyable: false, interactive: false });
   }
 
   showCompletion(message) {
-    this._show({ kind: 'success', title: 'A0 Tag', message, copyable: false }, false);
-    clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => this.destroy(), 1800);
-    this.hideTimer.unref?.();
+    this.destroy();
+    this._open('overlay', { kind: 'success', title: 'A0 Tag', message, copyable: false, interactive: false }, { autoHide: true });
   }
 
   showResult(payload = {}) {
-    this._show({
+    this.destroy();
+    const copyText = boundedText(payload.copyText, A0_TAG_MAX_RESULT_CODEPOINTS);
+    this._open('overlay', {
       kind: ['success', 'warning', 'error'].includes(payload.kind) ? payload.kind : 'success',
       title: boundedText(payload.title || 'A0 Tag', 80),
-      message: boundedText(payload.message || '', A0_TAG_MAX_RESULT_CODEPOINTS),
-      copyable: Boolean(payload.copyText)
-    }, true, boundedText(payload.copyText || '', A0_TAG_MAX_RESULT_CODEPOINTS));
+      message: boundedText(payload.message, A0_TAG_MAX_RESULT_CODEPOINTS),
+      copyable: Boolean(copyText),
+      interactive: true
+    }, { copyText });
   }
 
   showComposer(payload = {}) {
-    if (this.composerPromise) {
-      this.focusComposer();
-      return this.composerPromise;
-    }
+    if (this.focusComposer()) return this.surface.promise;
     this.destroy();
-    if (typeof this.BrowserWindow !== 'function') return Promise.resolve(null);
     const profiles = normalizeProfiles(payload.profiles);
     if (!profiles.length) return Promise.resolve(null);
     const preferred = String(payload.profile || '').trim();
-    const selectedProfile = profiles.some((profile) => profile.key === preferred)
-      ? preferred
-      : profiles[0].key;
-    const promise = new Promise((resolve) => { this.composerResolver = resolve; });
-    this.composerPromise = promise;
-    this.composerAttachments = [];
-    this._showComposer({ profiles, selectedProfile });
+    const selectedProfile = profiles.some(profile => profile.key === preferred) ? preferred : profiles[0].key;
+    let resolve;
+    const promise = new Promise(finish => { resolve = finish; });
+    this._open('composer', { profiles, selectedProfile }, { promise, resolve });
     return promise;
   }
 
   focusComposer() {
-    const windowRef = this.composerResolver ? this.window : null;
-    if (!windowRef || windowRef.isDestroyed?.()) return false;
-    try {
-      windowRef.show?.();
-      windowRef.focus?.();
-      return true;
-    } catch {
-      return false;
-    }
+    if (!this.surface?.composer) return false;
+    if (this.surface.ready) this.native.post('window.focus', { id: this.surface.id });
+    return true;
+  }
+
+  _open(view, data, options = {}) {
+    const id = 'tag-' + (++tagSurfaceSequence);
+    const composer = view === 'composer';
+    const interactive = composer || data.interactive === true;
+    const surface = this.surface = {
+      id, composer, ready: false, attachments: [], expanded: false, ...options
+    };
+    // A closing surface may still deliver queued messages. Each subscriber
+    // is scoped to this exact native window and removed on every exit path.
+    surface.subscriptions = [
+      this.native.on('document.ready', event => {
+        if (event?.surface !== id || this.surface !== surface || surface.ready) return;
+        surface.ready = true;
+        clearTimeout(surface.timer);
+        this._render(surface, view, data);
+        if (composer) this.focusComposer();
+        if (surface.autoHide) {
+          surface.timer = setTimeout(() => this.destroy(), 1800);
+          surface.timer.unref?.();
+        }
+      }),
+      this.native.on('tag.intent', event => {
+        if (!surface.ready || event?.surface !== id || this.surface !== surface || !interactive) return;
+        if (composer) {
+          const intent = parseA0TagComposerIntent(event.url);
+          if (intent?.action === 'submit' && !data.profiles.some(profile => profile.key === intent.profile)) return;
+          if (intent) this._composerIntent(surface, intent);
+        } else {
+          const intent = parseA0TagOverlayIntent(event.url);
+          if (intent === 'copy' && surface.copyText) this.native.post('tag.copy', { text: surface.copyText });
+          if (intent === 'dismiss') this.destroy();
+        }
+      }),
+      this.native.on('window.closed', closed => {
+        if (closed === id && this.surface === surface) this._finish(null, false);
+      }),
+      this.native.on('tag.blur', blurred => {
+        if (blurred === id && this.surface === surface && composer && surface.ready) {
+          this._setComposerMenuOpen(surface, false);
+          this._render(surface, 'closeMenu', {});
+        }
+      })
+    ];
+    surface.timer = setTimeout(() => { if (this.surface === surface) this.destroy(); }, 15000);
+    surface.timer.unref?.();
+    this.native.request('tag.open', { id, composer, interactive }).catch(() => {
+      if (this.surface === surface) this.destroy();
+    });
+  }
+
+  _render(surface, view, data) {
+    if (this.surface !== surface || !surface.ready) return;
+    this.native.post('tag.render', { id: surface.id, view, data });
   }
 
   destroy() {
-    clearTimeout(this.hideTimer);
-    this.hideTimer = null;
-    const windowRef = this.window;
-    this.window = null;
-    this.copyText = '';
-    const resolveComposer = this.composerResolver;
-    this.composerResolver = null;
-    this.composerPromise = null;
+    this._finish(null);
+  }
+
+  _finish(intent, close = true) {
+    const surface = this.surface;
+    if (!surface) return;
+    this.surface = null;
+    clearTimeout(surface.timer);
+    for (const unsubscribe of surface.subscriptions) unsubscribe();
     this._cancelComposerMicrophone();
-    this.composerAttachments = [];
-    try { this.notification?.close?.(); } catch { /* ignore */ }
-    this.notification = null;
-    try { if (windowRef && !windowRef.isDestroyed()) windowRef.close(); } catch { /* ignore */ }
-    resolveComposer?.(null);
-  }
-
-  _finishComposer(value) {
-    const resolveComposer = this.composerResolver;
-    if (!resolveComposer) return;
-    const submission = value?.action === 'submit'
-      ? { ...value, attachmentPaths: this.composerAttachments.map((item) => item.path) }
-      : value;
-    this.composerResolver = null;
-    this.composerPromise = null;
-    this._cancelComposerMicrophone();
-    const windowRef = this.window;
-    this.window = null;
-    this.copyText = '';
-    this.composerAttachments = [];
-    try { if (windowRef && !windowRef.isDestroyed()) windowRef.close(); } catch { /* ignore */ }
-    resolveComposer(submission);
-  }
-
-  _showComposer(payload) {
-    const point = this.screen?.getCursorScreenPoint?.() || { x: 0, y: 0 };
-    const display = this.screen?.getDisplayNearestPoint?.(point) || this.screen?.getPrimaryDisplay?.();
-    const workArea = display?.workArea || { x: 0, y: 0, width: 1280, height: 800 };
-    const width = Math.min(690, Math.max(340, workArea.width - 24));
-    const fixedComposerCanvas = this.fixedComposerCanvas
-      && typeof this.BrowserWindow?.prototype?.setShape === 'function';
-    const height = fixedComposerCanvas ? A0_TAG_COMPOSER_MENU_HEIGHT : A0_TAG_COMPOSER_HEIGHT;
-    const cardY = Math.round(workArea.y + Math.max(24, workArea.height * 0.16));
-    const windowRef = new this.BrowserWindow({
-      width,
-      height,
-      x: Math.round(workArea.x + (workArea.width - width) / 2),
-      y: Math.max(workArea.y, cardY - (height - A0_TAG_COMPOSER_HEIGHT)),
-      title: 'A0 Tag',
-      show: false,
-      frame: false,
-      transparent: true,
-      backgroundColor: '#00000000',
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      focusable: true,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      movable: true,
-      hasShadow: true,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true
-      }
-    });
-    this.window = windowRef;
-    windowRef.setMenuBarVisibility?.(false);
-    windowRef.setAlwaysOnTop?.(true, 'floating');
-    windowRef.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
-    this._setComposerMenuOpen(windowRef, false);
-    windowRef.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
-    windowRef.webContents.on?.('will-navigate', (event, url) => {
-      event.preventDefault();
-      const intent = parseA0TagComposerIntent(url);
-      if (!intent) return;
-      if (intent.action === 'attachments-menu-open' || intent.action === 'attachments-menu-close') {
-        this._setComposerMenuOpen(windowRef, intent.action === 'attachments-menu-open');
-        return;
-      }
-      if (intent.action === 'attach-file' || intent.action === 'attach-folder') {
-        void this._selectComposerAttachments(windowRef, intent.action === 'attach-folder' ? 'folder' : 'file');
-        return;
-      }
-      if (intent.action === 'attachments-clear') {
-        this.composerAttachments = [];
-        void this._renderComposerAttachments(windowRef);
-        return;
-      }
-      if (intent.action === 'microphone') {
-        void this._toggleComposerMicrophone(windowRef);
-        return;
-      }
-      if (intent.action === 'microphone-cancel') {
-        this._cancelComposerMicrophone();
-        return;
-      }
-      this._finishComposer(intent.action === 'submit' ? intent : null);
-    });
-    windowRef.webContents.once?.('did-finish-load', () => {
-      if (windowRef.isDestroyed?.()) return;
-      void windowRef.webContents.executeJavaScript?.(
-        `window.renderA0TagComposer(${JSON.stringify(payload)})`,
-        true
-      );
-    });
-    windowRef.webContents.on?.('render-process-gone', () => this._finishComposer(null));
-    windowRef.on?.('blur', () => {
-      if (this.window !== windowRef || windowRef.isDestroyed?.()) return;
-      this._setComposerMenuOpen(windowRef, false);
-      void windowRef.webContents.executeJavaScript?.('window.closeA0TagAttachmentMenu?.()', true);
-    });
-    windowRef.once?.('ready-to-show', () => {
-      if (windowRef.isDestroyed?.()) return;
-      windowRef.show?.();
-      windowRef.focus?.();
-    });
-    windowRef.on?.('closed', () => {
-      if (this.window !== windowRef) return;
-      this._cancelComposerMicrophone();
-      this.window = null;
-      this.copyText = '';
-      const resolveComposer = this.composerResolver;
-      this.composerResolver = null;
-      this.composerPromise = null;
-      this.composerAttachments = [];
-      resolveComposer?.(null);
-    });
-    void windowRef.loadFile(this.assetPath).catch?.(() => this._finishComposer(null));
-  }
-
-  _setComposerMenuOpen(windowRef, open) {
-    if (!windowRef || windowRef.isDestroyed?.() || typeof windowRef.getBounds !== 'function') return;
-    const bounds = windowRef.getBounds();
-    if (this.fixedComposerCanvas && typeof windowRef.setShape === 'function') {
-      windowRef.setShape(open
-        ? [{ x: 0, y: 0, width: bounds.width, height: bounds.height }]
-        : [{
-          x: 0,
-          y: bounds.height - A0_TAG_COMPOSER_HEIGHT,
-          width: bounds.width,
-          height: A0_TAG_COMPOSER_HEIGHT
-        }]);
+    if (intent?.action === 'submit') {
+      const submission = { ...intent, attachmentPaths: surface.attachments.map(item => item.path) };
+      // Wait for the host to accept the close before starting any Computer
+      // Use work. If the window cannot close, cancel the invocation.
+      this.native.request('tag.close', { id: surface.id })
+        .then(() => surface.resolve(submission), () => surface.resolve(null));
       return;
     }
-    const height = open ? A0_TAG_COMPOSER_MENU_HEIGHT : A0_TAG_COMPOSER_HEIGHT;
-    if (bounds.height === height) return;
-    const bottom = bounds.y + bounds.height;
-    const display = this.screen?.getDisplayMatching?.(bounds) || this.screen?.getDisplayNearestPoint?.({ x: bounds.x, y: bounds.y });
-    const top = Number(display?.workArea?.y) || 0;
-    windowRef.setBounds?.({
-      x: bounds.x,
-      y: Math.max(top, bottom - height),
-      width: bounds.width,
-      height
-    });
+    if (close) this.native.post('tag.close', { id: surface.id });
+    surface.resolve?.(null);
   }
 
-  async _selectComposerAttachments(windowRef, kind) {
-    this._setComposerMenuOpen(windowRef, false);
-    await windowRef.webContents.executeJavaScript?.('window.closeA0TagAttachmentMenu?.()', true);
-    if (typeof this.selectAttachments !== 'function') return;
+  _composerIntent(surface, intent) {
+    switch (intent.action) {
+      case 'attachments-menu-open':
+      case 'attachments-menu-close':
+        this._setComposerMenuOpen(surface, intent.action === 'attachments-menu-open');
+        break;
+      case 'attach-file':
+      case 'attach-folder':
+        void this._selectComposerAttachments(surface, intent.action === 'attach-folder' ? 'folder' : 'file');
+        break;
+      case 'attachments-clear':
+        surface.attachments = [];
+        this._renderComposerAttachments(surface);
+        break;
+      case 'microphone':
+        void this._toggleComposerMicrophone(surface);
+        break;
+      case 'microphone-cancel':
+        this._cancelComposerMicrophone();
+        break;
+      case 'submit':
+      case 'cancel':
+        this._finish(intent.action === 'submit' ? intent : null);
+        break;
+    }
+  }
+
+  _setComposerMenuOpen(surface, expanded) {
+    if (this.surface !== surface || surface.expanded === expanded) return;
+    surface.expanded = expanded;
+    this.native.post('tag.resize', { id: surface.id, expanded });
+  }
+
+  async _selectComposerAttachments(surface, kind) {
+    this._setComposerMenuOpen(surface, false);
+    this._render(surface, 'closeMenu', {});
+    if (typeof this.selectAttachments !== 'function' || surface.selecting) return;
+    surface.selecting = true;
     try {
-      const selected = await this.selectAttachments(kind, windowRef);
-      if (this.window !== windowRef || windowRef.isDestroyed?.()) return;
-      const existing = new Set(this.composerAttachments.map((item) => (
-        process.platform === 'win32' ? item.path.toLowerCase() : item.path
-      )));
+      const selected = await this.selectAttachments(kind, surface.id);
+      if (this.surface !== surface) return;
+      const marker = file => process.platform === 'win32' ? file.toLowerCase() : file;
+      const existing = new Set(surface.attachments.map(item => marker(item.path)));
       let truncated = false;
       for (const value of Array.isArray(selected) ? selected : []) {
-        if (this.composerAttachments.length >= A0_TAG_MAX_ATTACHMENT_SELECTIONS) {
+        if (surface.attachments.length >= A0_TAG_MAX_ATTACHMENT_SELECTIONS) {
           truncated = true;
           break;
         }
-        const raw = String(value || '').trim();
-        if (!raw) continue;
-        const resolved = path.resolve(raw);
-        if (resolved === path.parse(resolved).root) continue;
-        const marker = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-        if (existing.has(marker)) continue;
-        existing.add(marker);
-        this.composerAttachments.push({
-          path: resolved,
-          kind,
-          label: boundedText(path.basename(resolved), 120)
-        });
+        if (typeof value !== 'string' || !path.isAbsolute(value)) continue;
+        const resolved = path.resolve(value);
+        if (resolved === path.parse(resolved).root || existing.has(marker(resolved))) continue;
+        existing.add(marker(resolved));
+        surface.attachments.push({ path: resolved, kind, label: boundedText(path.basename(resolved), 120) });
       }
-      await this._renderComposerAttachments(
-        windowRef,
-        truncated ? `A0 Tag accepts up to ${A0_TAG_MAX_ATTACHMENT_SELECTIONS} file or folder selections.` : ''
+      this._renderComposerAttachments(
+        surface, truncated ? 'A0 Tag accepts up to ' + A0_TAG_MAX_ATTACHMENT_SELECTIONS + ' file or folder selections.' : ''
       );
-    } catch (error) {
-      if (this.window !== windowRef || windowRef.isDestroyed?.()) return;
-      await this._renderComposerAttachments(windowRef, boundedText(error?.message || 'Could not select attachments.', 256));
+    } catch {
+      this._renderComposerAttachments(surface, 'Could not select attachments.');
+    } finally {
+      surface.selecting = false;
     }
   }
 
-  async _renderComposerAttachments(windowRef, error = '') {
-    if (this.window !== windowRef || windowRef.isDestroyed?.()) return;
-    const payload = {
-      items: this.composerAttachments.map((item) => ({ label: item.label, kind: item.kind })),
+  _renderComposerAttachments(surface, error = '') {
+    this._render(surface, 'attachments', {
+      items: surface.attachments.map(({ label, kind }) => ({ label, kind })),
       error: boundedText(error, 256)
-    };
-    await windowRef.webContents.executeJavaScript?.(
-      `window.renderA0TagAttachments(${JSON.stringify(payload)})`,
-      true
-    );
+    });
   }
 
-  async _toggleComposerMicrophone(windowRef) {
+  async _toggleComposerMicrophone(surface) {
     if (this.microphoneTask || typeof this.startMicrophone !== 'function') return;
-    const task = Promise.resolve().then(async () => {
-      if (typeof this.getMicrophoneStatus === 'function') {
-        const status = await this.getMicrophoneStatus();
-        const notice = a0TagMicrophoneNotice(status);
-        if (this.window !== windowRef || windowRef.isDestroyed?.()) return { cancelled: true };
-        await windowRef.webContents.executeJavaScript?.(
-          `window.renderA0TagMicrophoneStatus(${JSON.stringify(notice)})`,
-          true
-        );
-        if (notice.error) return { error: notice.error };
-      }
-      return await this.startMicrophone();
-    });
-    this.microphoneTask = task;
+    const task = this.microphoneTask = {};
+    const current = () => this.microphoneTask === task && this.surface === surface;
     try {
-      const result = await task;
-      if (this.microphoneTask !== task || this.window !== windowRef || windowRef.isDestroyed?.()) return;
-      const payload = {
+      if (typeof this.getMicrophoneStatus === 'function') {
+        const notice = a0TagMicrophoneNotice(await this.getMicrophoneStatus());
+        if (!current()) return;
+        if (notice.error) return this._render(surface, 'microphone', notice);
+        this._render(surface, 'microphoneStatus', notice);
+      }
+      const result = await this.startMicrophone();
+      if (!current()) return;
+      this._render(surface, 'microphone', {
         text: boundedText(String(result?.text || '').trim(), A0_TAG_MAX_QUERY_CODEPOINTS),
         sendImmediately: result?.sendImmediately === true,
         cancelled: result?.cancelled === true,
         error: boundedText(result?.error, 512).trim()
-      };
-      await windowRef.webContents.executeJavaScript?.(
-        `window.renderA0TagMicrophone(${JSON.stringify(payload)})`,
-        true
-      );
+      });
     } catch (error) {
-      if (this.microphoneTask !== task || this.window !== windowRef || windowRef.isDestroyed?.()) return;
-      const payload = JSON.stringify({
+      if (current()) this._render(surface, 'microphone', {
         error: boundedText(error?.message || 'Whisper STT could not transcribe the recording.', 512)
       });
-      await windowRef.webContents.executeJavaScript?.(`window.renderA0TagMicrophone(${payload})`, true);
     } finally {
       if (this.microphoneTask === task) this.microphoneTask = null;
     }
@@ -977,69 +907,6 @@ class A0TagOverlay {
     if (!this.microphoneTask) return;
     this.microphoneTask = null;
     try { void Promise.resolve(this.cancelMicrophone?.()).catch(() => {}); } catch { /* ignore */ }
-  }
-
-  _show(payload, interactive, copyText = '') {
-    this.destroy();
-    if (typeof this.BrowserWindow !== 'function') return;
-    const width = 390;
-    const height = interactive ? 226 : 92;
-    const point = this.screen?.getCursorScreenPoint?.() || { x: 0, y: 0 };
-    const display = this.screen?.getDisplayNearestPoint?.(point) || this.screen?.getPrimaryDisplay?.();
-    const workArea = display?.workArea || { x: 0, y: 0, width: 1280, height: 800 };
-    const windowRef = new this.BrowserWindow({
-      width,
-      height,
-      x: Math.round(workArea.x + workArea.width - width - 18),
-      y: Math.round(workArea.y + workArea.height - height - 18),
-      title: 'A0 Tag',
-      show: false,
-      frame: false,
-      transparent: true,
-      backgroundColor: '#00000000',
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      focusable: interactive,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      hasShadow: true,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true
-      }
-    });
-    this.window = windowRef;
-    this.copyText = copyText;
-    windowRef.setMenuBarVisibility?.(false);
-    windowRef.setAlwaysOnTop?.(true, 'floating');
-    windowRef.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
-    if (!interactive) windowRef.setIgnoreMouseEvents?.(true, { forward: true });
-    windowRef.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
-    windowRef.webContents.on?.('will-navigate', (event, url) => {
-      event.preventDefault();
-      const intent = parseA0TagOverlayIntent(url);
-      if (intent === 'copy' && this.copyText) this.clipboard?.writeText?.(this.copyText);
-      if (intent === 'dismiss') this.destroy();
-    });
-    windowRef.webContents.once?.('did-finish-load', () => {
-      if (windowRef.isDestroyed?.()) return;
-      const serialized = JSON.stringify({ ...payload, interactive });
-      void windowRef.webContents.executeJavaScript?.(`window.renderA0TagOverlay(${serialized})`, true);
-    });
-    windowRef.webContents.on?.('render-process-gone', () => this.destroy());
-    windowRef.once?.('ready-to-show', () => {
-      if (!windowRef.isDestroyed?.()) windowRef.showInactive?.();
-    });
-    windowRef.on?.('closed', () => {
-      if (this.window === windowRef) {
-        this.window = null;
-        this.copyText = '';
-      }
-    });
-    void windowRef.loadFile(this.assetPath).catch?.(() => this.destroy());
   }
 }
 
@@ -1052,7 +919,7 @@ class A0TagController {
     this.microphoneStatus = options.microphoneStatus;
     this.transcribeMicrophone = options.transcribeMicrophone;
     this.cancelMicrophone = options.cancelMicrophone;
-    this.globalShortcut = options.globalShortcut;
+    this.native = options.native || require('./native');
     this.registerFallback = options.registerFallback;
     this.unregisterFallback = options.unregisterFallback;
     this.spawn = options.spawn || childProcess.spawn;
@@ -1062,6 +929,11 @@ class A0TagController {
     this.profiles = [];
     this.registered = false;
     this.registration = '';
+    this.registrationTask = null;
+    this.wantsShortcut = false;
+    this.unsubscribeShortcut = null;
+    this.disposed = false;
+    this.starting = false;
     this.active = null;
     this.syncSequence = 0;
     this.state = {
@@ -1078,19 +950,30 @@ class A0TagController {
   }
 
   async sync(configValue) {
+    if (this.disposed) return this.snapshot();
     const sequence = ++this.syncSequence;
-    const config = normalizeA0TagConfig(configValue === undefined ? await this.getConfig?.() : configValue);
-    if (sequence !== this.syncSequence) return this.snapshot();
-    this.config = config;
-    const lease = config.instanceKey ? await this.resolveLease(config.instanceKey) : null;
+    let config;
+    let lease;
+    try {
+      config = normalizeA0TagConfig(configValue === undefined ? await this.getConfig?.() : configValue);
+      if (sequence !== this.syncSequence) return this.snapshot();
+      this.config = config;
+      if (config.enabled && config.instanceKey && config.defaultProfile) {
+        lease = await this.resolveLease(config.instanceKey);
+      }
+    } catch (error) {
+      if (sequence !== this.syncSequence) return this.snapshot();
+      this._unregister();
+      this._invalidateInvocation();
+      throw error;
+    }
     if (sequence !== this.syncSequence) return this.snapshot();
     if (this.active && (
       this.active.instanceKey !== config.instanceKey ||
       !lease?.ready ||
       lease.leaseToken !== this.active.leaseToken
     )) {
-      this.active.eligible = false;
-      if (this.active.composing) this.overlay.destroy?.();
+      this._invalidateInvocation();
     }
 
     let status = 'disabled';
@@ -1102,7 +985,7 @@ class A0TagController {
       } else if (!lease?.ready) {
         status = String(lease?.status || 'waiting_for_instance');
         message = String(lease?.message || 'Open the selected Agent Zero Instance in Launcher.');
-      } else if (!this._register()) {
+      } else if (!await this._register()) {
         status = 'shortcut_conflict';
         message = 'The desktop could not register the A0 Tag shortcut. It may be in use or unavailable in this session.';
       } else {
@@ -1110,7 +993,8 @@ class A0TagController {
         message = this.active ? 'Agent Zero is working…' : 'Ready. Tag a field or use the shortcut anywhere.';
       }
     }
-    if (!config.enabled || !lease?.ready) this._unregister();
+    if (sequence !== this.syncSequence) return this.snapshot();
+    if (!lease?.ready) this._unregister();
     this._publish(status, message);
     return this.snapshot();
   }
@@ -1138,56 +1022,74 @@ class A0TagController {
 
   async startComposerMicrophone() {
     const invocation = this.active;
-    if (!invocation?.composing || typeof this.transcribeMicrophone !== 'function') {
+    if (!invocation?.composing || !invocation.eligible || typeof this.transcribeMicrophone !== 'function') {
       throw tagError('A0_TAG_MICROPHONE_UNAVAILABLE', 'Voice input is unavailable outside the A0 Tag command palette.');
     }
-    const initial = await this.resolveLease(invocation.instanceKey);
-    if (!initial?.ready || initial.leaseToken !== invocation.leaseToken) {
-      throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed before voice input could start.');
+    const session = invocation.microphone = new AbortController();
+    try {
+      const initial = await this.resolveLease(invocation.instanceKey);
+      if (session.signal.aborted) return { cancelled: true };
+      if (this.active !== invocation || !invocation.composing || !invocation.eligible ||
+          !initial?.ready || initial.leaseToken !== invocation.leaseToken) {
+        throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed before voice input could start.');
+      }
+      const result = await this.transcribeMicrophone(invocation.instanceKey, session.signal);
+      if (session.signal.aborted) return { cancelled: true };
+      const current = await this.resolveLease(invocation.instanceKey);
+      if (!invocation.eligible || !current?.ready || current.leaseToken !== invocation.leaseToken) {
+        throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed before the transcript was ready.');
+      }
+      return result;
+    } finally {
+      if (invocation.microphone === session) invocation.microphone = null;
     }
-    const result = await this.transcribeMicrophone(invocation.instanceKey);
-    const current = await this.resolveLease(invocation.instanceKey);
-    if (!invocation.eligible || !current?.ready || current.leaseToken !== invocation.leaseToken) {
-      throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed before the transcript was ready.');
-    }
-    return result;
   }
 
   async getComposerMicrophoneStatus() {
     const invocation = this.active;
-    if (!invocation?.composing || typeof this.microphoneStatus !== 'function') {
+    if (!invocation?.composing || !invocation.eligible || typeof this.microphoneStatus !== 'function') {
       throw tagError('A0_TAG_MICROPHONE_UNAVAILABLE', 'Voice input is unavailable outside the A0 Tag command palette.');
     }
     const initial = await this.resolveLease(invocation.instanceKey);
-    if (!initial?.ready || initial.leaseToken !== invocation.leaseToken) {
+    if (this.active !== invocation || !invocation.composing || !invocation.eligible ||
+        !initial?.ready || initial.leaseToken !== invocation.leaseToken) {
       throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed before voice input could start.');
     }
     return await this.microphoneStatus(invocation.instanceKey);
   }
 
   async cancelComposerMicrophone() {
+    this.active?.microphone?.abort();
     const instanceKey = this.active?.instanceKey;
     if (!instanceKey || typeof this.cancelMicrophone !== 'function') return false;
     return await this.cancelMicrophone(instanceKey);
   }
 
   async invoke() {
+    if (this.disposed || this.starting) return false;
     if (this.active) {
       if (this.overlay.focusComposer?.()) return false;
       this.overlay.showStatus('Agent Zero is already handling an A0 Tag request.');
       return false;
     }
     let lease;
+    this.starting = true;
     try {
       await this.sync();
-      lease = await this.resolveLease(this.config.instanceKey);
+      if (this.disposed) return false;
+      const key = this.config.instanceKey;
+      if (this.registered && key) lease = await this.resolveLease(key);
+      if (this.disposed || key !== this.config.instanceKey) return false;
     } catch (error) {
+      if (this.disposed) return false;
       this.overlay.showResult({
         kind: 'error',
         title: 'A0 Tag unavailable',
         message: String(error?.message || 'A0 Tag could not check the selected Instance.').slice(0, 4096)
       });
       return false;
+    } finally {
+      this.starting = false;
     }
     if (!this.config.enabled || !lease?.ready || !this.registered) {
       this.overlay.showResult({ kind: 'error', title: 'A0 Tag unavailable', message: this.state.message });
@@ -1212,8 +1114,10 @@ class A0TagController {
         targetToken = String(capture?.target_token || '').trim().slice(0, 128);
         if (!targetToken) throw tagError('A0_TAG_CAPTURE_INVALID', 'A0 Tag could not identify a safe editable target.');
       } catch (error) {
+        if (!invocation.eligible) return false;
         if (!isA0TagPaletteFallbackError(error)) throw error;
         profileResult = await this.getProfiles(invocation.instanceKey);
+        if (!invocation.eligible) return false;
         invocation.composing = true;
         this._publish('running', 'Waiting for your A0 Tag request…');
         const submission = await this.overlay.showComposer?.({
@@ -1221,7 +1125,7 @@ class A0TagController {
           profile: this.config.defaultProfile
         });
         invocation.composing = false;
-        if (!submission) return false;
+        if (!submission || !invocation.eligible) return false;
         capture = {
           query: submission.query,
           profile_override: submission.profile,
@@ -1244,10 +1148,13 @@ class A0TagController {
           capture.attachment_refs = normalizeA0TagAttachmentRefs(uploaded?.attachment_refs);
         }
       }
+      if (!invocation.eligible) return false;
       this.overlay.showStatus(`Agent Zero is working${capture?.app_name ? ` in ${boundedText(capture.app_name, 80)}` : ''}…`);
       profileResult ||= await this.getProfiles(invocation.instanceKey);
+      if (!invocation.eligible) return false;
       const profile = resolveA0TagProfile(capture?.profile_override, this.config.defaultProfile, profileResult);
       const launch = await this.resolveLaunch(invocation.instanceKey);
+      if (!invocation.eligible) return false;
       if (!launch || launch.leaseToken !== invocation.leaseToken) {
         invocation.eligible = false;
         throw tagError('A0_TAG_LEASE_CHANGED', 'The selected Instance lease changed while A0 Tag was starting.');
@@ -1264,6 +1171,7 @@ class A0TagController {
         onChild: (child) => { invocation.child = child; }
       });
 
+      if (!invocation.eligible) return false;
       if (result.valid && result.mode === 'replace' && capture?.replace_supported === true) {
         const currentLease = await this.resolveLease(invocation.instanceKey);
         if (!invocation.eligible || !currentLease?.ready || currentLease.leaseToken !== invocation.leaseToken) {
@@ -1274,6 +1182,7 @@ class A0TagController {
           target_token: targetToken,
           replacement: result.text
         }, { timeoutMs: 30000 });
+        if (!invocation.eligible) return false;
         this.overlay.showCompletion('Response inserted.');
       } else {
         const action = result.valid && result.mode === 'action';
@@ -1286,6 +1195,7 @@ class A0TagController {
       }
       return true;
     } catch (error) {
+      if (this.disposed) return false;
       this.overlay.showResult({
         kind: 'error',
         title: 'A0 Tag could not finish',
@@ -1314,24 +1224,45 @@ class A0TagController {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.syncSequence += 1;
     this._unregister();
     try { this.active?.child?.kill?.('SIGTERM'); } catch { /* ignore */ }
     if (this.active) this.active.eligible = false;
-    this.active = null;
     this.overlay.destroy?.();
+    this.active = null;
     this._publish('disabled', 'Disabled');
   }
 
+  _invalidateInvocation() {
+    if (!this.active?.eligible) return;
+    this.active.eligible = false;
+    this.overlay.destroy?.();
+  }
+
   _register() {
+    this.wantsShortcut = true;
     if (this.registered) return true;
+    // Multiple lease refreshes can overlap while the host is acquiring the
+    // shortcut. Share a single request and release a grant that arrives late.
+    this.registrationTask ||= this._registerOnce().finally(() => { this.registrationTask = null; });
+    return this.registrationTask;
+  }
+
+  async _registerOnce() {
+    let granted = false;
     try {
-      this.registered = this.globalShortcut?.register?.(A0_TAG_SHORTCUT, () => { void this.invoke(); }) === true;
-    } catch {
-      this.registered = false;
+      granted = await this.native.request('tag.shortcut', { enabled: true }) === true;
+    } catch { /* The desktop may have no supported shortcut service. */ }
+    if (!this.wantsShortcut || this.disposed) {
+      if (granted) this.native.post('tag.shortcut', { enabled: false });
+      return false;
     }
-    if (this.registered) {
-      this.registration = 'electron';
+    if (granted) {
+      this.registered = true;
+      this.registration = 'rune';
+      this.unsubscribeShortcut = this.native.on('tag.invoke', () => { void this.invoke(); });
       return true;
     }
     try {
@@ -1344,9 +1275,12 @@ class A0TagController {
   }
 
   _unregister() {
+    this.wantsShortcut = false;
     if (!this.registered) return;
-    if (this.registration === 'electron') {
-      try { this.globalShortcut?.unregister?.(A0_TAG_SHORTCUT); } catch { /* ignore */ }
+    if (this.registration === 'rune') {
+      this.unsubscribeShortcut?.();
+      this.unsubscribeShortcut = null;
+      this.native.post('tag.shortcut', { enabled: false });
     } else if (this.registration === 'gnome') {
       try { this.unregisterFallback?.(); } catch { /* ignore */ }
     }
@@ -1355,6 +1289,7 @@ class A0TagController {
   }
 
   _publish(status, message) {
+    if (this.disposed && status !== 'disabled') return;
     this.state = {
       shortcut: A0_TAG_SHORTCUT,
       status,

@@ -1,0 +1,4 @@
+[dev]
+patch = ["src/view.rs", "src/ui/**/*.rs"]
+features = []
+bin = "a0-launcher"

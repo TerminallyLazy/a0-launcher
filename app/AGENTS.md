@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`app/` owns the renderer content loaded inside the Electron shell.
+`app/` owns the renderer content loaded as trusted static documents in the Rune host.
 
 It is a static browser application built from local HTML, CSS, ES modules, the portable Agent Zero UI framework, and `<x-component>` includes. It presents the Docker Manager experience and asks the preload APIs to perform privileged work.
 
@@ -19,10 +19,10 @@ This scope owns:
 
 ## Local Contracts
 
-- Renderer code must not import Node or Electron modules directly.
-- All privileged behavior goes through preload surfaces: `window.electronAPI` for shell metadata and `window.dockerManagerAPI` for Docker Manager operations.
+- Renderer code must not import Node modules or access the raw native transport.
+- Use `window.launcherAPI` for metadata and `window.dockerManagerAPI` for named Launcher operations. Older release content can use the `window.electronAPI` metadata alias. Instance pages receive none of these APIs.
 - `app/docker_manager.js` owns the canonical renderer snapshot. Components read state from the `dm:state` event or `window.__dmLastState`; they should not each call the Docker APIs independently.
-- Fast Settings and per-Instance metadata actions must apply their sanitized returned state delta to the canonical snapshot instead of forcing a Docker, GitHub, and registry refresh. Keep full refreshes for explicit refresh intent and operations that actually change Docker inventory. Full saved remote Instance records replace the cached certificate-trust boolean; an omitted flag means disabled, not an unchanged previous choice.
+- Fast Settings and per-Instance metadata actions must apply their sanitized returned state delta to the canonical snapshot instead of forcing a Docker, GitHub, and registry refresh. Keep full refreshes for explicit refresh intent and operations that actually change Docker inventory. Full saved remote Instance records replace the cached health-probe certificate boolean; an omitted flag means disabled, not an unchanged previous choice.
 - User navigation to data-heavy tabs and post-operation reconciliation should request a non-forced refresh: rebuild live local Docker state while honoring normal release and registry caches. Initial loading uses the same fast path, then requests a non-blocking forced refresh when the cached catalog predates that launch so remote metadata becomes current without delaying first usable state. The explicit Refresh action stays forced.
 - Components invoke behavior through `window.dockerManagerActions`, not through raw IPC names.
 - Host access UI renders only shell-sanitized configuration and transient status. The renderer may choose folders through the named native-picker action and send bounded settings or gateway commands; it never sees child process handles, decrypted credentials, or a generic execution primitive.
@@ -62,6 +62,8 @@ This scope owns:
 - Prefer local Material Symbols icons through the bundled font instead of remote icon/font assets.
 - Do not add marketing-page structure to the app entrypoint. The first screen is the usable launcher.
 - Instance tab chrome, including the Launcher tab that returns to the launcher, is renderer-owned, including attached-tab drag ordering and drag-out detach intent, but embedded Agent Zero pages are not. The renderer reports unrounded CSS tab viewport bounds through preload; the shell converts their origin using Launcher-page zoom and fills the native content area to the right and bottom edges. Register window resize handling independently of the asynchronously loaded tab component so native Instance views keep their bounds when the Launcher is maximized or restored. Host access controls remain in attached or detached Launcher chrome: a per-Instance grey/green computer button opens the shared modal, and Agent Zero page content receives no duplicate menu or control bridge.
+
+- Preserve saved-credential re-entry hints without exposing encrypted records or account identifiers. The optional unknown-issuer setting affects credential-free health checks only. System webviews retain normal certificate checks.
 
 ## Work Guidance
 

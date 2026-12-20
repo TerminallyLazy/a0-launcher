@@ -252,7 +252,7 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
       }
       window.dockerManagerActions?.selectInstanceTab?.(tab.id);
     });
-    select.addEventListener("pointerdown", (event) => beginTabDrag(event, item, strip, tab.id));
+    if (tab.canReload) select.addEventListener("pointerdown", (event) => beginTabDrag(event, item, strip, tab.id));
     select.addEventListener("pointermove", moveTabDrag);
     select.addEventListener("pointerup", (event) => finishTabDrag(event));
     select.addEventListener("pointercancel", (event) => finishTabDrag(event, true));
@@ -298,7 +298,7 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
   reload.className = "button icon-button dm-icon-button";
   reload.title = "Reload";
   reload.setAttribute("aria-label", "Reload active instance UI");
-  reload.disabled = !selected;
+  reload.disabled = !selected?.canReload;
   reload.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">refresh</span>';
   reload.addEventListener("click", () => window.dockerManagerActions?.reloadInstanceTab?.(selected?.id || ""));
 
@@ -318,7 +318,7 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
   detach.className = "button icon-button dm-icon-button";
   detach.title = "Detach";
   detach.setAttribute("aria-label", "Detach active instance UI");
-  detach.disabled = !selected;
+  detach.disabled = !selected?.canReload;
   detach.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>';
   detach.addEventListener("click", () => window.dockerManagerActions?.detachInstanceTab?.(selected?.id || ""));
 

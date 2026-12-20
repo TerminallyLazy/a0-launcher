@@ -153,10 +153,46 @@ test('Windows runs a downloaded script and propagates its exit status', { skip: 
   }
 });
 
+test('CLI discovery yields to the worker and snapshots never launch a PATH probe', async () => {
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const start = source.indexOf('function firstPathLine(');
+  const end = source.indexOf('async function fetchLatestA0CliVersion(', start);
+  const pending = [];
+  const worker = vm.createContext({
+    SMOKE: false, path, os: { homedir: () => '/fixture' },
+    process: { platform: 'linux', env: {} },
+    shellSingleQuote: value => `'${value}'`,
+    a0CliCommandBinary: '', a0CliEnsureState: 'checking',
+    existingFilePath: value => value === '/fixture/bin/a0' ? value : '',
+    childProcess: { execFile(command, args, options, callback) {
+      pending.push({ command, args, options, callback });
+      return { stdin: { end() {} } };
+    } },
+    normalizeA0CliVersion
+  });
+  vm.runInContext(source.slice(start, end), worker);
+  const lookup = worker.findA0CliCommandBinary();
+  assert.equal(worker.getA0CliStatus().installing, true);
+  assert.equal(worker.getA0CliStatus().installed, false);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].command, 'sh');
+  assert.equal(pending[0].options.timeout, 5000);
+  pending.shift().callback(null, '/fixture/bin/a0\n', '');
+  assert.equal(await lookup, '/fixture/bin/a0');
+  const version = worker.readA0CliVersion('/fixture/bin/a0');
+  assert.equal(worker.getA0CliStatus().installed, true);
+  assert.equal(worker.getA0CliStatus().command, 'a0');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].command, '/fixture/bin/a0');
+  assert.equal(pending[0].args[0], '--version');
+  pending.shift().callback(new Error('timeout'), 'a0 2.5', '');
+  assert.equal(await version, '');
+});
+
 test('startup updates compatible installations and reserves the installer for missing or incompatible CLIs', async () => {
   const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
   const start = source.indexOf('function ensureA0CliInstalled(');
-  const end = source.indexOf('\nfunction a0CliSupportsOption(', start);
+  const end = source.indexOf('\nasync function a0CliLaunchArgs(', start);
   for (const scenario of [
     { installed: false, gateway: false, expected: 'install' },
     { installed: true, gateway: false, expected: 'install' },
@@ -173,12 +209,12 @@ test('startup updates compatible installations and reserves the installer for mi
       a0CliEnsurePromise: null, a0CliEnsureState: 'idle', a0CliResolvedBinary: '',
       existingFilePath: (value) => value,
       setA0CliEnsureState: () => {},
-      findA0CliCommandBinary: () => scenario.installed || maintained ? '/bin/a0' : '',
-      a0CliSupportsGateway: () => scenario.gateway || maintained,
-      readA0CliVersion: () => scenario.current || '2.5',
+      findA0CliCommandBinary: async () => scenario.installed || maintained ? '/bin/a0' : '',
+      a0CliSupportsGateway: async () => scenario.gateway || maintained,
+      readA0CliVersion: async () => scenario.current || '2.5',
       fetchLatestA0CliVersion: async () => scenario.latest ?? '2.6',
       shouldInstallA0Cli,
-      findCompatibleA0CliBinary: () => scenario.gateway || maintained ? '/bin/a0' : '',
+      findCompatibleA0CliBinary: async () => scenario.gateway || maintained ? '/bin/a0' : '',
       runA0CliInstaller: async () => { calls.push('install'); maintained = true; },
       runA0CliUpdate: async (cli) => {
         assert.equal(cli, '/bin/a0');
@@ -186,7 +222,7 @@ test('startup updates compatible installations and reserves the installer for mi
         if (scenario.fail) throw new Error('update failed');
         maintained = true;
       },
-      net: { fetch() {} }, console: { warn() {} }
+      fetch() {}, console: { warn() {} }
     });
     vm.runInContext(source.slice(start, end), context);
     assert.equal(await context.ensureA0CliInstalled({ force: scenario.force }), '/bin/a0');

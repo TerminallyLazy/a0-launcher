@@ -1,36 +1,34 @@
 const assert = require('node:assert/strict');
-const { after, test } = require('node:test');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { test } = require('node:test');
 
-const exposed = {};
 const invocations = [];
-const electronPath = require.resolve('electron');
-const previousElectronModule = require.cache[electronPath];
-require.cache[electronPath] = {
-  id: electronPath,
-  filename: electronPath,
-  loaded: true,
-  exports: {
-    contextBridge: { exposeInMainWorld: (name, api) => { exposed[name] = api; } },
-    ipcRenderer: {
-      invoke: async (channel, body) => {
-        invocations.push({ channel, body });
-        return null;
-      },
-      on: () => {},
-      removeListener: () => {},
-      removeAllListeners: () => {},
-      send: () => {}
-    }
-  }
+const url = 'a0app://content/index.html';
+const exposed = {
+  crypto: require('node:crypto').webcrypto,
+  ipc: { postMessage: (raw) => {
+    const { id, action, payload } = JSON.parse(raw);
+    invocations.push({ channel: action, body: payload });
+    exposed.__a0Receive({ type: 'reply', id, payload: null });
+  } },
+  addEventListener: () => {}
 };
-const preloadPath = require.resolve('./preload');
-delete require.cache[preloadPath];
-require('./preload');
+exposed.top = exposed;
+const script = fs.readFileSync(require.resolve('./preload'), 'utf8');
+const install = vm.runInNewContext(script, { window: exposed, location: { href: url }, URLSearchParams });
+install({ url, token: 'fixture' });
 
-after(() => {
-  delete require.cache[preloadPath];
-  if (previousElectronModule) require.cache[electronPath] = previousElectronModule;
-  else delete require.cache[electronPath];
+test('a subframe or foreign page cannot install the Launcher bridge', () => {
+  for (const [href, subframe] of [[url, true], ['https://example.org/', false]]) {
+    const window = {};
+    window.top = subframe ? {} : window;
+    vm.runInNewContext(script, { window, location: { href } })({ url });
+    assert.equal(window.dockerManagerAPI, undefined);
+  }
+  assert.equal(Object.isFrozen(exposed.dockerManagerAPI), true);
+  assert.equal(exposed.require, undefined);
+  assert.equal(exposed.dockerManagerAPI.invoke, undefined);
 });
 
 // An absent field must stay absent: the shell applies every field it receives,

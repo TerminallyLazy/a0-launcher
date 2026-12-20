@@ -1,19 +1,27 @@
+const native = require('./native');
+
+const systemPreferences = {
+  isTrustedAccessibilityClient: (prompt) => native.request('accessibilityTrusted', { prompt: prompt === true }),
+  getMediaAccessStatus: (type) => type === 'microphone' ? native.request('microphoneStatus') : 'unknown',
+  askForMediaAccess: (type) => type === 'microphone' ? native.request('requestMicrophone') : false
+};
+
 function macAccessibilityPermissionMessage({ isPackaged = true } = {}) {
   return isPackaged
     ? 'Allow Agent Zero Launcher in macOS Accessibility settings.'
-    : 'Allow Electron (this Launcher dev build) in macOS Accessibility settings.';
+    : 'Allow a0-launcher (the Rune development build) in macOS Accessibility settings.';
 }
 
 function macScreenRecordingPermissionMessage({ isPackaged = true } = {}) {
   return isPackaged
     ? 'Allow Agent Zero Launcher in macOS Screen Recording settings.'
-    : 'Allow Electron (this Launcher dev build) in macOS Screen Recording settings.';
+    : 'Allow a0-launcher (the Rune development build) in macOS Screen Recording settings.';
 }
 
 function macMicrophonePermissionMessage({ isPackaged = true } = {}) {
   return isPackaged
     ? 'Allow Agent Zero Launcher in macOS Microphone settings, then restart Launcher.'
-    : 'Allow Electron (this Launcher dev build) in macOS Microphone settings, then restart Launcher.';
+    : 'Allow a0-launcher (the Rune development build) in macOS Microphone settings, then restart Launcher.';
 }
 
 function localizeMacPermissionStatus(status = {}, { isPackaged = true } = {}) {
@@ -50,46 +58,47 @@ async function ensureMacAccessibilityPermission(systemPreferences, {
   wait = (delay) => new Promise((resolve) => setTimeout(resolve, delay)),
   onPrompt = () => {}
 } = {}) {
-  const trusted = (shouldPrompt) => {
+  const trusted = async (shouldPrompt) => {
     try {
-      return systemPreferences?.isTrustedAccessibilityClient?.(shouldPrompt) === true;
+      return await systemPreferences?.isTrustedAccessibilityClient?.(shouldPrompt) === true;
     } catch {
       return false;
     }
   };
-  if (trusted(false)) return { granted: true, prompted: false };
+  if (await trusted(false)) return { granted: true, prompted: false };
   if (!prompt) return { granted: false, prompted: false };
 
   onPrompt();
-  if (trusted(true)) return { granted: true, prompted: true };
+  if (await trusted(true)) return { granted: true, prompted: true };
   const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
   while (Date.now() < deadline) {
     await wait(Math.max(10, Number(pollIntervalMs) || 500));
-    if (trusted(false)) return { granted: true, prompted: true };
+    if (await trusted(false)) return { granted: true, prompted: true };
   }
   return { granted: false, prompted: true };
 }
 
 async function ensureMacMicrophonePermission(systemPreferences, { prompt = false } = {}) {
-  const status = () => {
+  const status = async () => {
     try {
-      return String(systemPreferences?.getMediaAccessStatus?.('microphone') || 'unknown');
+      return String(await systemPreferences?.getMediaAccessStatus?.('microphone') || 'unknown');
     } catch {
       return 'unknown';
     }
   };
-  const initial = status();
+  const initial = await status();
   if (initial === 'granted') return { granted: true, prompted: false };
   if (!prompt || initial !== 'not-determined') return { granted: false, prompted: false };
   try {
     const granted = await systemPreferences?.askForMediaAccess?.('microphone');
-    return { granted: granted === true || status() === 'granted', prompted: true };
+    return { granted: granted === true || await status() === 'granted', prompted: true };
   } catch {
     return { granted: false, prompted: true };
   }
 }
 
 module.exports = {
+  systemPreferences,
   ensureMacAccessibilityPermission,
   ensureMacMicrophonePermission,
   localizeMacPermissionStatus,

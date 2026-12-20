@@ -1,7 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { app, safeStorage } = require('electron');
+const { getUserDataPath, credentialStore } = require('../platform');
 const { normalizeInstanceColor, normalizeInstanceIcon } = require('../instance_tabs');
 const {
   hostAccessInstanceKey,
@@ -11,7 +11,7 @@ const {
 } = require('../host_access');
 
 function baseDir() {
-  return path.join(app.getPath('userData'), 'docker_manager');
+  return path.join(getUserDataPath(), 'docker_manager');
 }
 
 function cacheDir() {
@@ -51,23 +51,30 @@ let stateWrite = Promise.resolve();
 async function writeJson(filePath, value) {
   const isState = filePath === stateFile();
   const write = async () => {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
     if (isState) {
       const current = await readJson(filePath, {});
-      if (typeof value === 'function') value = value(current);
+      if (typeof value === 'function') value = await value(current);
       // Settings writes may have read state before onboarding advanced.
       if (current.onboarding === 'complete' || (current.onboarding === 'local' && value.onboarding !== 'complete')) {
         value = { ...value, onboarding: current.onboarding };
       }
     }
     const target = isState ? `${filePath}.tmp` : filePath;
-    await fs.writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    await fs.writeFile(target, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
     if (isState) await fs.rename(target, filePath);
   };
   if (!isState) return write();
   const pending = stateWrite.then(write);
   stateWrite = pending.catch(() => {});
   return pending;
+}
+
+// Apply changed fields to the latest committed state. Reusing an earlier
+// full-state snapshot can restore an obsolete credential ID after a keychain
+// prompt or discard a concurrent save.
+function writeStatePatch(patch) {
+  return writeJson(stateFile(), (state) => ({ ...state, ...patch, updatedAt: new Date().toISOString() }));
 }
 
 async function readOnboarding({ containers = [], remoteInstances = [] } = {}) {
@@ -107,8 +114,7 @@ async function writeRetentionPolicy(retentionPolicy) {
     ? Number(retentionPolicy.keepCount)
     : 1;
   const policy = { keepCount: Math.max(0, Math.min(20, Math.floor(keepCount))) };
-  const state = await readJson(stateFile(), {});
-  await writeJson(stateFile(), { ...state, retentionPolicy: policy, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ retentionPolicy: policy });
   return policy;
 }
 
@@ -161,7 +167,8 @@ const MAX_LOCAL_INSTANCE_COLORS = 256;
 const MAX_LOCAL_INSTANCE_ICONS = 256;
 const MAX_LOCAL_INSTANCE_CREDENTIALS = 256;
 const MAX_REMOTE_INSTANCE_CREDENTIALS = 256;
-const LOCAL_CREDENTIALS_VERSION = 1;
+const CREDENTIALS_VERSION = 2;
+const CREDENTIAL_ID_PATTERN = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
 const INSTANCE_DEFAULT_SLOT_IDS = Object.freeze(['Main', 'Utility', 'Embedding']);
 const DEFAULT_INSTANCE_PROVIDERS = Object.freeze({
@@ -212,8 +219,7 @@ async function readPortPreferences() {
 
 async function writePortPreferences(portPreferences) {
   const prefs = portPreferencesForWrite(portPreferences);
-  const state = await readJson(stateFile(), {});
-  await writeJson(stateFile(), { ...state, portPreferences: prefs, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ portPreferences: prefs });
   return prefs;
 }
 
@@ -266,8 +272,7 @@ async function readStoragePreferences() {
 
 async function writeStoragePreferences(storagePreferences) {
   const prefs = normalizeStoragePreferences(storagePreferences);
-  const state = await readJson(stateFile(), {});
-  await writeJson(stateFile(), { ...state, storagePreferences: prefs, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ storagePreferences: prefs });
   return prefs;
 }
 
@@ -297,8 +302,7 @@ async function readInstanceDefaults() {
 
 async function writeInstanceDefaults(instanceDefaults) {
   const defaults = normalizeInstanceDefaults(instanceDefaults);
-  const state = await readJson(stateFile(), {});
-  await writeJson(stateFile(), { ...state, instanceDefaults: defaults, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ instanceDefaults: defaults });
   return defaults;
 }
 
@@ -330,11 +334,7 @@ async function readHostAccessSettings() {
   const settings = normalizeHostAccessSettings(state?.hostAccess);
   if (settings.installationId) return settings;
   settings.installationId = randomUUID();
-  await writeJson(stateFile(), {
-    ...state,
-    hostAccess: settings,
-    updatedAt: new Date().toISOString()
-  });
+  await writeStatePatch({ hostAccess: settings });
   return settings;
 }
 
@@ -364,11 +364,7 @@ function mergeHostAccessSettings(currentValue, value = {}) {
 async function writeHostAccessSettings(value = {}) {
   const state = await readJson(stateFile(), {});
   const next = mergeHostAccessSettings(state?.hostAccess, value);
-  await writeJson(stateFile(), {
-    ...state,
-    hostAccess: next,
-    updatedAt: new Date().toISOString()
-  });
+  await writeStatePatch({ hostAccess: next });
   return next;
 }
 
@@ -394,14 +390,12 @@ async function writeSettings(value = {}) {
   const a0TagSaved = !candidateA0Tag.enabled || Boolean(candidateA0Tag.instanceKey && candidateA0Tag.defaultProfile);
   const a0Tag = a0TagSaved ? candidateA0Tag : currentA0Tag;
 
-  await writeJson(stateFile(), {
-    ...state,
+  await writeStatePatch({
     ...(portPreferencesSaved ? { portPreferences } : {}),
     storagePreferences,
     instanceDefaults,
     hostAccess,
-    ...(a0TagSaved ? { a0Tag } : {}),
-    updatedAt: new Date().toISOString()
+    ...(a0TagSaved ? { a0Tag } : {})
   });
   return {
     portPreferences,
@@ -442,11 +436,7 @@ async function writeInstanceHostAccess(kind, id, value = {}) {
     kind: normalizedKind,
     defaults: current.defaults
   });
-  await writeJson(stateFile(), {
-    ...state,
-    hostAccess: current,
-    updatedAt: new Date().toISOString()
-  });
+  await writeStatePatch({ hostAccess: current });
   return { key, ...current.instances[key] };
 }
 
@@ -496,8 +486,7 @@ async function writeRuntimeEndpointPreference(runtimeEndpointPreference) {
     provider: typeof input.provider === 'string' ? input.provider.trim() : '',
     updatedAt: now
   };
-  const state = await readJson(stateFile(), {});
-  await writeJson(stateFile(), { ...state, runtimeEndpointPreference: preference, updatedAt: now });
+  await writeStatePatch({ runtimeEndpointPreference: preference });
   return preference;
 }
 
@@ -517,17 +506,14 @@ async function writeRuntimeSetupResume(runtimeSetupResume) {
     createdAt: current?.createdAt || now,
     updatedAt: now
   };
-  await writeJson(stateFile(), { ...state, runtimeSetupResume: marker, updatedAt: now });
+  await writeStatePatch({ runtimeSetupResume: marker });
   return marker;
 }
 
 async function clearRuntimeSetupResume() {
   const state = await readJson(stateFile(), {});
   if (!state || typeof state !== 'object' || !('runtimeSetupResume' in state)) return false;
-  const next = { ...state };
-  delete next.runtimeSetupResume;
-  next.updatedAt = new Date().toISOString();
-  await writeJson(stateFile(), next);
+  await writeStatePatch({ runtimeSetupResume: undefined });
   return true;
 }
 
@@ -677,17 +663,19 @@ function normalizeLocalInstanceIcons(value) {
   return out;
 }
 
-function normalizeLocalInstanceCredentialRecord(value) {
+function normalizeInstanceCredentialRecord(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const username = normalizeCredentialText(source.username, 256);
-  const encryptedPassword = normalizeEncryptedSecret(source.encryptedPassword);
-  if (!username || !encryptedPassword) return null;
-  return {
-    version: LOCAL_CREDENTIALS_VERSION,
-    username,
-    encryptedPassword,
-    updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : ''
-  };
+  if (!username) return null;
+  const updatedAt = typeof source.updatedAt === 'string' ? source.updatedAt : '';
+  const credentialId = typeof source.credentialId === 'string' ? source.credentialId : '';
+  if (source.version === CREDENTIALS_VERSION && CREDENTIAL_ID_PATTERN.test(credentialId)) {
+    return { version: CREDENTIALS_VERSION, username, credentialId, origin: source.origin, updatedAt };
+  }
+  // Preserve the previous Launcher's opaque safeStorage blobs. Only their
+  // metadata is readable here. Replacing one requires an explicit new save.
+  if (normalizeEncryptedSecret(source.encryptedPassword)) return { version: 1, username, updatedAt };
+  return null;
 }
 
 function normalizeLocalInstanceCredentials(value) {
@@ -695,7 +683,7 @@ function normalizeLocalInstanceCredentials(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   for (const [idRaw, recordRaw] of Object.entries(source)) {
     const id = normalizeLocalInstanceId(idRaw);
-    const record = normalizeLocalInstanceCredentialRecord(recordRaw);
+    const record = normalizeInstanceCredentialRecord(recordRaw);
     if (!id || !record) continue;
     out[id] = record;
     if (Object.keys(out).length >= MAX_LOCAL_INSTANCE_CREDENTIALS) break;
@@ -708,7 +696,7 @@ function normalizeRemoteInstanceCredentials(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   for (const [idRaw, recordRaw] of Object.entries(source)) {
     const id = normalizeRemoteInstanceId(idRaw);
-    const record = normalizeLocalInstanceCredentialRecord(recordRaw);
+    const record = normalizeInstanceCredentialRecord(recordRaw);
     if (!id || !record) continue;
     out[id] = record;
     if (Object.keys(out).length >= MAX_REMOTE_INSTANCE_CREDENTIALS) break;
@@ -716,59 +704,36 @@ function normalizeRemoteInstanceCredentials(value) {
   return out;
 }
 
-function localInstanceCredentialMetadata(containerId, record) {
+function credentialMetadata(record) {
   return {
-    containerId,
     saved: !!record,
-    username: record?.username || '',
+    ...(record?.version === 1 ? { needsReentry: true } : { username: record?.username || '' }),
     updatedAt: record?.updatedAt || ''
   };
+}
+
+function localInstanceCredentialMetadata(containerId, record) {
+  return { containerId, ...credentialMetadata(record) };
 }
 
 function remoteInstanceCredentialMetadata(instanceId, record) {
-  return {
-    instanceId,
-    saved: !!record,
-    username: record?.username || '',
-    updatedAt: record?.updatedAt || ''
-  };
+  return { instanceId, ...credentialMetadata(record) };
 }
 
-function requireSafeCredentialStorage() {
-  if (!safeStorage || typeof safeStorage.encryptString !== 'function' || typeof safeStorage.decryptString !== 'function') {
-    throw localInstanceCredentialError(
-      'Secure credential storage is not available in this launcher runtime.',
-      'CREDENTIAL_STORAGE_UNAVAILABLE'
-    );
+async function readInstancePassword(record) {
+  if (record.credentialId) {
+    const password = await credentialStore.read(record.credentialId);
+    if (password) return password;
   }
-  if (typeof safeStorage.isEncryptionAvailable === 'function' && !safeStorage.isEncryptionAvailable()) {
-    throw localInstanceCredentialError(
-      'Secure credential storage is not available on this system.',
-      'CREDENTIAL_STORAGE_UNAVAILABLE'
-    );
-  }
-  return safeStorage;
+  throw localInstanceCredentialError(
+    'Save your password again in Launcher to use it with this version.',
+    'CREDENTIALS_UNREADABLE'
+  );
 }
 
-function encryptLocalInstancePassword(password) {
-  const storage = requireSafeCredentialStorage();
-  return storage.encryptString(password).toString('base64');
-}
-
-function decryptLocalInstancePassword(encryptedPassword) {
-  const storage = requireSafeCredentialStorage();
-  try {
-    return storage.decryptString(Buffer.from(encryptedPassword, 'base64'));
-  } catch {
-    throw localInstanceCredentialError(
-      'Saved credentials could not be read. Clear and save them again.',
-      'CREDENTIALS_UNREADABLE'
-    );
-  }
-}
-
-function assertLocalInstanceCredentialStorageAvailable() {
-  requireSafeCredentialStorage();
+async function assertLocalInstanceCredentialStorageAvailable() {
+  // Verify that the system store is reachable before creating the container.
+  await credentialStore.read(randomUUID());
   return { available: true };
 }
 
@@ -805,7 +770,7 @@ async function readLocalInstanceCredentials(containerId) {
   return {
     containerId: id,
     username: record.username,
-    password: decryptLocalInstancePassword(record.encryptedPassword),
+    password: await readInstancePassword(record),
     updatedAt: record.updatedAt || ''
   };
 }
@@ -825,10 +790,16 @@ async function readRemoteInstanceCredentials(instanceId) {
   const current = normalizeRemoteInstanceCredentials(state?.remoteInstanceCredentials);
   const record = current[id] || null;
   if (!record) return null;
+  if (record.credentialId && record.origin !== remoteCredentialOrigin(state, id)) {
+    throw localInstanceCredentialError(
+      'The remote address changed. Save your password again for this address.',
+      'CREDENTIALS_UNREADABLE'
+    );
+  }
   return {
     instanceId: id,
     username: record.username,
-    password: decryptLocalInstancePassword(record.encryptedPassword),
+    password: await readInstancePassword(record),
     updatedAt: record.updatedAt || ''
   };
 }
@@ -840,7 +811,7 @@ async function writeLocalInstanceName(containerId, name) {
   const state = await readJson(stateFile(), {});
   const current = normalizeLocalInstanceNames(state?.localInstanceNames);
   current[id] = displayName;
-  await writeJson(stateFile(), { ...state, localInstanceNames: current, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ localInstanceNames: current });
   return { containerId: id, name: displayName };
 }
 
@@ -851,7 +822,7 @@ async function deleteLocalInstanceName(containerId) {
   const current = normalizeLocalInstanceNames(state?.localInstanceNames);
   if (!Object.prototype.hasOwnProperty.call(current, id)) return false;
   delete current[id];
-  await writeJson(stateFile(), { ...state, localInstanceNames: current, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ localInstanceNames: current });
   return true;
 }
 
@@ -871,12 +842,7 @@ async function writeLocalInstanceAppearance(containerId, appearance = {}) {
     if (icon) icons[id] = icon;
     else delete icons[id];
   }
-  await writeJson(stateFile(), {
-    ...state,
-    localInstanceColors: colors,
-    localInstanceIcons: icons,
-    updatedAt: new Date().toISOString()
-  });
+  await writeStatePatch({ localInstanceColors: colors, localInstanceIcons: icons });
   return { containerId: id, color: colors[id] || '', icon: icons[id] || '' };
 }
 
@@ -889,79 +855,106 @@ async function deleteLocalInstanceAppearance(containerId) {
   if (!Object.prototype.hasOwnProperty.call(colors, id) && !Object.prototype.hasOwnProperty.call(icons, id)) return false;
   delete colors[id];
   delete icons[id];
-  await writeJson(stateFile(), {
-    ...state,
-    localInstanceColors: colors,
-    localInstanceIcons: icons,
-    updatedAt: new Date().toISOString()
-  });
+  await writeStatePatch({ localInstanceColors: colors, localInstanceIcons: icons });
   return true;
+}
+
+function remoteCredentialOrigin(state, id) {
+  const remote = state.remoteInstances?.find((value) => value?.id === id);
+  if (!remote) throw remoteInstanceError('Remote instance not found');
+  return new URL(normalizeRemoteInstanceUrl(remote.url)).origin;
+}
+
+async function writeInstanceCredentials(field, id, credentials) {
+  const username = normalizeCredentialText(credentials?.username, 256);
+  const password = normalizeCredentialText(credentials?.password, 4096, { collapseWhitespace: false, trim: false });
+  if (!username || !password) {
+    throw localInstanceCredentialError('Username and password are required.');
+  }
+
+  const remote = field === 'remoteInstanceCredentials';
+  const limit = remote ? MAX_REMOTE_INSTANCE_CREDENTIALS : MAX_LOCAL_INSTANCE_CREDENTIALS;
+  const record = {
+    version: CREDENTIALS_VERSION,
+    username,
+    credentialId: randomUUID(),
+    updatedAt: new Date().toISOString()
+  };
+  if (remote) record.origin = remoteCredentialOrigin(await readJson(stateFile(), {}), id);
+
+  // Stage a fresh account. Never replace the last working secret until
+  // its successor's reference is safely committed to the profile.
+  let previous;
+  await credentialStore.write(record.credentialId, password);
+  try {
+    await writeJson(stateFile(), (state) => {
+      if (remote && record.origin !== remoteCredentialOrigin(state, id)) {
+        throw remoteInstanceError('Remote address changed while saving credentials');
+      }
+      const records = { ...state[field] };
+      if (!Object.hasOwn(records, id) && Object.keys(records).length >= limit) {
+        throw localInstanceCredentialError('Too many saved credentials.');
+      }
+      previous = normalizeInstanceCredentialRecord(records[id]);
+      return { ...state, [field]: { ...records, [id]: record }, updatedAt: record.updatedAt };
+    });
+  } catch (error) {
+    await credentialStore.delete(record.credentialId).catch(() => {});
+    throw error;
+  }
+  if (previous?.credentialId) {
+    await credentialStore.delete(previous.credentialId).catch(() => {
+      console.warn('Unable to remove the previous password from the system credential store.');
+    });
+  }
+  return remote ? remoteInstanceCredentialMetadata(id, record) : localInstanceCredentialMetadata(id, record);
+}
+
+async function deleteInstanceCredentials(field, id, { removeRemote = false } = {}) {
+  let removed = false;
+  await writeJson(stateFile(), async (state) => {
+    if (removeRemote) {
+      const remotes = Array.isArray(state.remoteInstances) ? state.remoteInstances : [];
+      const next = remotes.filter((item) => item?.id !== id);
+      if (next.length === remotes.length) {
+        throw Object.assign(new Error('Remote instance not found'), { code: 'INSTANCE_NOT_FOUND' });
+      }
+      state.remoteInstances = next;
+    }
+    const records = { ...state[field] };
+    removed = Object.hasOwn(records, id);
+    if (removed) {
+      const record = normalizeInstanceCredentialRecord(records[id]);
+      if (record?.credentialId) await credentialStore.delete(record.credentialId);
+      delete records[id];
+      state[field] = records;
+    }
+    if (removed || removeRemote) state.updatedAt = new Date().toISOString();
+    return state;
+  });
+  return removed;
 }
 
 async function writeLocalInstanceCredentials(containerId, credentials = {}) {
   const id = normalizeLocalInstanceId(containerId);
   if (!id) throw localInstanceCredentialError('Invalid instance');
-  const username = normalizeCredentialText(credentials?.username, 256);
-  const password = normalizeCredentialText(credentials?.password, 4096, { collapseWhitespace: false, trim: false });
-  if (!username || !password) {
-    throw localInstanceCredentialError('Username and password are required.');
-  }
-
-  const record = {
-    version: LOCAL_CREDENTIALS_VERSION,
-    username,
-    encryptedPassword: encryptLocalInstancePassword(password),
-    updatedAt: new Date().toISOString()
-  };
-  const state = await readJson(stateFile(), {});
-  const current = normalizeLocalInstanceCredentials(state?.localInstanceCredentials);
-  current[id] = record;
-  await writeJson(stateFile(), { ...state, localInstanceCredentials: current, updatedAt: new Date().toISOString() });
-  return localInstanceCredentialMetadata(id, record);
+  return writeInstanceCredentials('localInstanceCredentials', id, credentials);
 }
 
 async function deleteLocalInstanceCredentials(containerId) {
   const id = normalizeLocalInstanceId(containerId);
-  if (!id) return false;
-  const state = await readJson(stateFile(), {});
-  const current = normalizeLocalInstanceCredentials(state?.localInstanceCredentials);
-  if (!Object.prototype.hasOwnProperty.call(current, id)) return false;
-  delete current[id];
-  await writeJson(stateFile(), { ...state, localInstanceCredentials: current, updatedAt: new Date().toISOString() });
-  return true;
+  return id ? deleteInstanceCredentials('localInstanceCredentials', id) : false;
 }
 
 async function writeRemoteInstanceCredentials(instanceId, credentials = {}) {
   const id = normalizeRemoteInstanceId(instanceId);
   if (!id) throw localInstanceCredentialError('Invalid remote instance');
-  const username = normalizeCredentialText(credentials?.username, 256);
-  const password = normalizeCredentialText(credentials?.password, 4096, { collapseWhitespace: false, trim: false });
-  if (!username || !password) {
-    throw localInstanceCredentialError('Username and password are required.');
-  }
-
-  const record = {
-    version: LOCAL_CREDENTIALS_VERSION,
-    username,
-    encryptedPassword: encryptLocalInstancePassword(password),
-    updatedAt: new Date().toISOString()
-  };
-  const state = await readJson(stateFile(), {});
-  const current = normalizeRemoteInstanceCredentials(state?.remoteInstanceCredentials);
-  current[id] = record;
-  await writeJson(stateFile(), { ...state, remoteInstanceCredentials: current, updatedAt: new Date().toISOString() });
-  return remoteInstanceCredentialMetadata(id, record);
+  return writeInstanceCredentials('remoteInstanceCredentials', id, credentials);
 }
 
 async function deleteRemoteInstanceCredentials(instanceId) {
   const id = normalizeRemoteInstanceId(instanceId);
-  if (!id) return false;
-  const state = await readJson(stateFile(), {});
-  const current = normalizeRemoteInstanceCredentials(state?.remoteInstanceCredentials);
-  if (!Object.prototype.hasOwnProperty.call(current, id)) return false;
-  delete current[id];
-  await writeJson(stateFile(), { ...state, remoteInstanceCredentials: current, updatedAt: new Date().toISOString() });
-  return true;
+  return id ? deleteInstanceCredentials('remoteInstanceCredentials', id) : false;
 }
 
 function normalizeRemoteInstance(value, existing = null, options = {}) {
@@ -1039,29 +1032,14 @@ async function writeRemoteInstance(remoteInstance) {
     list.push(next);
   }
 
-  await writeJson(stateFile(), { ...state, onboarding: 'complete', remoteInstances: list, updatedAt: new Date().toISOString() });
+  await writeStatePatch({ onboarding: 'complete', remoteInstances: list });
   return next;
 }
 
 async function deleteRemoteInstance(id) {
   const cleanId = normalizeRemoteInstanceId(id);
   if (!cleanId) throw remoteInstanceError('Invalid remote instance');
-
-  const state = await readJson(stateFile(), {});
-  const list = Array.isArray(state?.remoteInstances)
-    ? state.remoteInstances.map((item) => normalizeRemoteInstanceForRead(item)).filter(Boolean)
-    : [];
-  const next = list.filter((item) => item.id !== cleanId);
-
-  if (next.length === list.length) {
-    const err = new Error('Remote instance not found');
-    err.code = 'INSTANCE_NOT_FOUND';
-    throw err;
-  }
-
-  const remoteInstanceCredentials = normalizeRemoteInstanceCredentials(state?.remoteInstanceCredentials);
-  delete remoteInstanceCredentials[cleanId];
-  await writeJson(stateFile(), { ...state, remoteInstances: next, remoteInstanceCredentials, updatedAt: new Date().toISOString() });
+  await deleteInstanceCredentials('remoteInstanceCredentials', cleanId, { removeRemote: true });
   return { deleted: true };
 }
 

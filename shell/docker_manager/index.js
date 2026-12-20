@@ -9,7 +9,7 @@ const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const zlib = require('node:zlib');
-const { app } = require('electron');
+const { getUserDataPath } = require('../platform');
 const tarStream = require('tar-stream');
 const yauzl = require('yauzl');
 
@@ -232,28 +232,12 @@ function logInstanceInventoryDiagnostics(containers, localByTag) {
   console.info('[docker-manager] instance inventory', rows);
 }
 
-function quoteWindowsCommandArg(value) {
-  return `"${String(value || '').replace(/"/g, '\\"')}"`;
-}
-
-function runtimeResumeDefaultAppArg(argv = []) {
-  if (!Array.isArray(argv)) return '';
-  for (const arg of argv.slice(1)) {
-    const value = String(arg || '').trim();
-    if (!value || value.startsWith('-')) continue;
-    return value;
+function runtimeResumeLaunchCommand(executable = process.env.A0_LAUNCHER_EXECUTABLE) {
+  // process.execPath is the private Node worker. RunOnce must restart Rune.
+  if (!executable || !path.win32.isAbsolute(executable) || /["\0\r\n]/.test(executable)) {
+    throw new Error('Invalid Launcher executable for runtime setup');
   }
-  return '';
-}
-
-function runtimeResumeLaunchCommand() {
-  const parts = [quoteWindowsCommandArg(process.execPath)];
-  const defaultAppArg = process.defaultApp ? runtimeResumeDefaultAppArg(process.argv) : '';
-  if (defaultAppArg) {
-    parts.push(quoteWindowsCommandArg(defaultAppArg));
-  }
-  parts.push(RUNTIME_SETUP_RESUME_ARG);
-  return parts.join(' ');
+  return '"' + executable + '" ' + RUNTIME_SETUP_RESUME_ARG;
 }
 
 async function registerRuntimeSetupRunOnce() {
@@ -1240,7 +1224,7 @@ function runtimeReadyAssessment(env = null) {
 async function getRuntimeProvisioner() {
   const { RuntimeProvisioner } = await import('../docker_adapter/RuntimeProvisioner.mjs');
   return await RuntimeProvisioner.forPlatform({
-    managedDir: path.join(app.getPath('userData'), 'runtime')
+    managedDir: path.join(getUserDataPath(), 'runtime')
   });
 }
 
@@ -1444,6 +1428,11 @@ function requestInstanceHealth(url, timeoutMs = REMOTE_HEALTH_TIMEOUT_MS, { trus
 
   const transport = parsed.protocol === 'https:' ? https : parsed.protocol === 'http:' ? http : null;
   if (!transport) return Promise.resolve({ online: false, error: 'Unsupported remote health URL' });
+  // node:https would turn URL credentials into an Authorization header before
+  // the probe could inspect the peer. Never send secrets on a health check.
+  if (parsed.username || parsed.password) {
+    return Promise.resolve({ online: false, error: 'Credentials are not allowed in a health URL' });
+  }
   const judgeCertificate = trustCertificate === true && transport === https;
 
   return new Promise((resolve) => {
@@ -1529,7 +1518,8 @@ function instanceHealthTarget(kind, instance = {}) {
   } catch {
     // Invalid URLs are reported by the existing Instance state paths.
   }
-  const trustCertificate = kind === 'remote' && instance?.allowUntrustedCertificate === true;
+  const trustCertificate = kind === 'remote' && url.startsWith('https:')
+    && instance?.allowUntrustedCertificate === true;
   return { key: `${kind}:${id}`, kind, url, trustCertificate };
 }
 
@@ -1652,6 +1642,16 @@ function enrichLocalInstancesWithHealth(containers = [], options = {}) {
   return enrichInstancesWithHealth(containers, 'local', options);
 }
 
+function displayCredentialMetadata(credential) {
+  return {
+    saved: true,
+    ...(credential.needsReentry === true
+      ? { needsReentry: true }
+      : { username: typeof credential.username === 'string' ? credential.username : '' }),
+    updatedAt: typeof credential.updatedAt === 'string' ? credential.updatedAt : ''
+  };
+}
+
 function applyRemoteInstanceCredentials(remoteInstances, remoteInstanceCredentials) {
   const credentials = isPlainObject(remoteInstanceCredentials) ? remoteInstanceCredentials : {};
   return (Array.isArray(remoteInstances) ? remoteInstances : []).map((remote) => {
@@ -1660,11 +1660,7 @@ function applyRemoteInstanceCredentials(remoteInstances, remoteInstanceCredentia
     if (!credential) return remote;
     return {
       ...remote,
-      launcherCredentials: {
-        saved: true,
-        username: typeof credential.username === 'string' ? credential.username : '',
-        updatedAt: typeof credential.updatedAt === 'string' ? credential.updatedAt : ''
-      }
+      launcherCredentials: displayCredentialMetadata(credential)
     };
   });
 }
@@ -1841,15 +1837,7 @@ function applyLocalInstanceIdentity(containers, localInstanceNames, localInstanc
       ...(override ? { instanceName: override } : {}),
       ...(color ? { instanceColor: color } : {}),
       ...(icon ? { instanceIcon: icon } : {}),
-      ...(credential
-        ? {
-            launcherCredentials: {
-              saved: true,
-              username: typeof credential.username === 'string' ? credential.username : '',
-              updatedAt: typeof credential.updatedAt === 'string' ? credential.updatedAt : ''
-            }
-          }
-        : {})
+      ...(credential ? { launcherCredentials: displayCredentialMetadata(credential) } : {})
     };
   });
 }
@@ -1857,7 +1845,7 @@ function applyLocalInstanceIdentity(containers, localInstanceNames, localInstanc
 async function bestEffortFreeBytesForUserData() {
   try {
     if (typeof fs.statfs !== 'function') return null;
-    const dir = app.getPath('userData');
+    const dir = getUserDataPath();
     const s = await fs.statfs(dir);
     const bsize = Number(s?.bsize);
     const bavail = Number(s?.bavail);
@@ -5936,7 +5924,7 @@ async function activateTag(tag, dataLossAck, options = {}) {
 
       updateOperationProgress({ message: 'Preparing instance', progress: null });
       if (shouldRememberCredentials) {
-        stateStore.assertLocalInstanceCredentialStorageAvailable();
+        await stateStore.assertLocalInstanceCredentialStorageAvailable();
       }
 
       const localImages = await docker.listLocalImages(imageRepo);
@@ -6456,6 +6444,7 @@ module.exports = {
   getContainerUiUrl,
 
   _test: {
+    runtimeResumeLaunchCommand,
     WORKSPACE_MOUNT_TARGET,
     normalizeStorageOverride,
     resolveWorkspaceStorage,

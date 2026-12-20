@@ -9,6 +9,8 @@ import {
 } from "./host-access-dialog.js";
 import { closeDialog, escapeHtml } from "./component-utils.js";
 
+const REENTER_LOGIN_HINT = "This version of Launcher can’t read the previous password. Re-enter your username and password to restore automatic sign-in.";
+
 function normalizeUrlInput(value) {
   let raw = String(value || "").trim();
   if (!raw) return null;
@@ -96,22 +98,23 @@ function loginFieldHtml(savedCredentials = null) {
           <div class="dm-field-hint">Saved in Launcher for automatic sign-in. Leave blank to sign in later.</div>
         </div>`;
   }
-  const username = String(savedCredentials.username || "");
+  const needsReentry = savedCredentials.needsReentry === true;
+  const username = needsReentry ? "" : String(savedCredentials.username || "");
   const detail = username ? `<small>Username: <b>${escapeHtml(username)}</b></small>` : "";
   return `<div class="dm-field">
           <div class="dm-field-label">Existing Instance login</div>
           <div class="dm-saved-credentials" data-credentials-view="keep">
             <span class="material-symbols-outlined" aria-hidden="true">key</span>
             <div>
-              <strong>Credentials saved</strong>
+              <strong>${needsReentry ? "Automatic sign-in paused" : "Credentials saved"}</strong>
               ${detail}
             </div>
             <div class="dm-saved-credentials-actions">
-              <button class="button" type="button" data-credentials-mode="change">Change</button>
+              <button class="button" type="button" data-credentials-mode="change">${needsReentry ? "Re-enter" : "Change"}</button>
               <button class="button" type="button" data-credentials-mode="remove">Remove</button>
             </div>
           </div>
-          <div class="dm-field-hint" data-credentials-view="keep">No need to enter them again.</div>
+          <div class="dm-field-hint" data-credentials-view="keep">${needsReentry ? REENTER_LOGIN_HINT : "No need to enter them again."}</div>
           <div data-credentials-view="change" hidden>
             <div class="dm-inline-field-grid">
               <input id="remoteAuthLogin" class="dm-text-input" type="text" autocomplete="username" placeholder="Username" aria-label="Instance login username" value="${escapeHtml(username)}">
@@ -119,7 +122,7 @@ function loginFieldHtml(savedCredentials = null) {
             </div>
             <div class="dm-saved-credentials-footer">
               <span class="dm-field-hint">Both fields are required.</span>
-              <button class="button" type="button" data-credentials-mode="keep">Keep saved</button>
+              <button class="button" type="button" data-credentials-mode="keep">${needsReentry ? "Cancel" : "Keep saved"}</button>
             </div>
           </div>
           <div class="dm-saved-credentials-footer" data-credentials-view="remove" hidden>
@@ -163,50 +166,6 @@ function remoteHostAccessEditPayload(current = {}, { connect, folder, scopes } =
   };
 }
 
-function openRestartToApplyDialog() {
-  const existing = document.getElementById("restartToApplyDialog");
-  if (existing) existing.remove();
-
-  const dialog = document.createElement("div");
-  dialog.id = "restartToApplyDialog";
-  dialog.className = "dm-dialog-backdrop";
-  dialog.setAttribute("role", "presentation");
-  dialog.innerHTML = `
-    <form class="dm-dialog" role="dialog" aria-modal="true" aria-labelledby="restartToApplyTitle">
-      <div class="dm-dialog-header">
-        <h2 id="restartToApplyTitle" class="dm-dialog-title">Restart to apply</h2>
-        <button class="button dm-dialog-close" type="button" data-dialog-close aria-label="Close">&times;</button>
-      </div>
-      <div class="dm-dialog-body">
-        <p class="dm-dialog-copy">The certificate setting takes effect after the Launcher restarts.</p>
-      </div>
-      <div class="dm-dialog-footer">
-        <button class="button" type="button" data-dialog-close>Later</button>
-        <button class="button confirm" type="submit">Restart now</button>
-      </div>
-    </form>
-  `;
-  dialog.querySelectorAll("[data-dialog-close]").forEach((button) => {
-    button.addEventListener("click", () => closeDialog(dialog));
-  });
-  dialog.addEventListener("mousedown", (event) => {
-    if (event.target === dialog) closeDialog(dialog);
-  });
-  dialog.querySelector("form")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    closeDialog(dialog);
-    window.dockerManagerActions?.restartLauncher?.();
-  });
-  document.body.appendChild(dialog);
-}
-
-// Chromium keeps the certificate verdict it has already cached for a host, so
-// a changed opt-in may apply only after a restart. Ask only when that is so.
-async function offerRestartToApply(instanceUrl) {
-  const required = await window.dockerManagerActions?.certificateTrustRestartRequired?.(instanceUrl || "");
-  if (required === true) openRestartToApplyDialog();
-}
-
 // One form for both adding a remote Instance and configuring a saved one.
 // `editing` is the saved Instance, or null when adding.
 function openRemoteInstanceDialog(options = {}, editing = null) {
@@ -242,12 +201,12 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
           <input id="remoteInstanceUrl" class="dm-text-input" type="text" inputmode="url" autocomplete="url" placeholder="https://agent-zero.example.com">
           <div class="dm-field-hint">Address of an existing Agent Zero. Uses http:// if omitted.</div>
           <details id="remoteCertificateOptions" class="dm-advanced" hidden${editing?.allowUntrustedCertificate ? " open" : ""}>
-            <summary>Certificate options</summary>
+            <summary>Health check certificate</summary>
             <label class="dm-checkbox-line">
               <input id="remoteAllowUntrustedCertificate" type="checkbox" disabled>
-              <span>Trust this Instance's certificate</span>
+              <span>Allow a self-signed or private certificate for health checks</span>
             </label>
-            <div class="dm-field-hint">For self-signed or private-CA certificates. Must still match this address.</div>
+            <div class="dm-field-hint">The certificate must match this address and be within its validity dates. To open this Instance or sign in, your operating system must trust its certificate.</div>
           </details>
         </div>
         <div class="dm-field">
@@ -325,7 +284,9 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     dialog.querySelectorAll("[data-credentials-view]").forEach((view) => {
       view.hidden = view.dataset.credentialsView !== credentialMode;
     });
-    if (credentialMode === "change") window.setTimeout(() => passwordInput?.focus(), 0);
+    if (credentialMode === "change") {
+      window.setTimeout(() => (usernameInput?.value ? passwordInput : usernameInput)?.focus(), 0);
+    }
   };
   dialog.querySelectorAll("[data-credentials-mode]").forEach((button) => {
     button.addEventListener("click", () => setCredentialMode(button.dataset.credentialsMode));
@@ -410,7 +371,6 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
       }
       completed = true;
       closeDialog(dialog);
-      await offerRestartToApply(updated.url);
       return;
     }
     const credentialResult = remoteCredentialPayload({
@@ -457,7 +417,6 @@ function openRemoteInstanceDialog(options = {}, editing = null) {
     completed = true;
     closeDialog(dialog);
     await options.onAdded?.(result);
-    await offerRestartToApply(result.url);
   });
 
   document.body.appendChild(dialog);
@@ -474,6 +433,7 @@ function openConfigureRemoteInstanceDialog(remote) {
 }
 
 export {
+  REENTER_LOGIN_HINT,
   certificateTrustForUrl,
   loginFieldHtml,
   remoteCredentialEditAction,

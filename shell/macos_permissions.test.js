@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const native = require('./native');
 
 const {
+  systemPreferences,
   ensureMacAccessibilityPermission,
   ensureMacMicrophonePermission,
   localizeMacPermissionStatus,
@@ -9,15 +11,14 @@ const {
   macMicrophonePermissionMessage
 } = require('./macos_permissions');
 
-test('macOS Accessibility preflight prompts once and polls without prompting', async () => {
+test('macOS Accessibility preflight prompts once and polls without prompting', async (t) => {
   const calls = [];
   const results = [false, false, false, true];
-  const systemPreferences = {
-    isTrustedAccessibilityClient(prompt) {
-      calls.push(prompt);
-      return results.shift() === true;
-    }
-  };
+  t.mock.method(native, 'request', async (action, { prompt }) => {
+    assert.equal(action, 'accessibilityTrusted');
+    calls.push(prompt);
+    return results.shift() === true;
+  });
 
   const result = await ensureMacAccessibilityPermission(systemPreferences, {
     prompt: true,
@@ -43,7 +44,7 @@ test('macOS Accessibility preflight stays silent when prompting is disabled', as
   assert.deepEqual(calls, [false]);
 });
 
-test('dev permission copy names the Electron build macOS actually authorizes', () => {
+test('dev permission copy identifies the Rune development binary', () => {
   const status = localizeMacPermissionStatus({
     gateway: {
       status: {
@@ -56,7 +57,7 @@ test('dev permission copy names the Electron build macOS actually authorizes', (
 
   assert.equal(
     status.gateway.status.computer_use.setup.message,
-    'Allow Electron (this Launcher dev build) in macOS Accessibility settings.'
+    'Allow a0-launcher (the Rune development build) in macOS Accessibility settings.'
   );
   assert.equal(
     macAccessibilityPermissionMessage({ isPackaged: true }),
@@ -64,31 +65,22 @@ test('dev permission copy names the Electron build macOS actually authorizes', (
   );
   assert.equal(
     macMicrophonePermissionMessage({ isPackaged: false }),
-    'Allow Electron (this Launcher dev build) in macOS Microphone settings, then restart Launcher.'
+    'Allow a0-launcher (the Rune development build) in macOS Microphone settings, then restart Launcher.'
   );
 });
 
-test('macOS microphone preflight prompts only from the undetermined state', async () => {
+test('macOS microphone preflight prompts only from the undetermined state', async (t) => {
   const calls = [];
-  const permission = {
-    getMediaAccessStatus(mediaType) {
-      calls.push(['status', mediaType]);
-      return 'not-determined';
-    },
-    async askForMediaAccess(mediaType) {
-      calls.push(['ask', mediaType]);
-      return true;
-    }
-  };
+  t.mock.method(native, 'request', async (action) => {
+    calls.push(action);
+    return action === 'microphoneStatus' ? 'not-determined' : true;
+  });
 
   assert.deepEqual(
-    await ensureMacMicrophonePermission(permission, { prompt: true }),
+    await ensureMacMicrophonePermission(systemPreferences, { prompt: true }),
     { granted: true, prompted: true }
   );
-  assert.deepEqual(calls, [
-    ['status', 'microphone'],
-    ['ask', 'microphone']
-  ]);
+  assert.deepEqual(calls, ['microphoneStatus', 'requestMicrophone']);
 });
 
 test('macOS microphone preflight preserves granted and denied decisions', async () => {

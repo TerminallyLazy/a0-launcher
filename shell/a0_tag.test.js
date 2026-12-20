@@ -4,6 +4,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
+const vm = require('node:vm');
 
 const {
   A0_TAG_SHORTCUT,
@@ -22,6 +23,32 @@ const {
   runA0TagMicrophone,
   runTaggedHeadless
 } = require('./a0_tag');
+
+function fakeNative(shortcut = true) {
+  const events = new EventEmitter();
+  const calls = [];
+  return {
+    calls, events,
+    on(name, listener) {
+      events.on(name, listener);
+      return () => events.off(name, listener);
+    },
+    post(name, payload) { calls.push({ name, payload }); },
+    async request(name, payload) {
+      calls.push({ name, payload });
+      return name === 'tag.shortcut' ? shortcut : true;
+    },
+    payloads(name) { return calls.filter(call => call.name === name).map(call => call.payload); },
+    ready() {
+      const { id } = this.payloads('tag.open').at(-1);
+      events.emit('document.ready', { surface: id });
+      return id;
+    },
+    intent(surface, url) { events.emit('tag.intent', { surface, url }); }
+  };
+}
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
 function fakeChild(records, code = 0) {
   const child = new EventEmitter();
@@ -90,7 +117,7 @@ test('command palette accepts only one bounded submit or exact cancel intent', (
 
 test('command palette microphone reuses the Instance Whisper store and bounds its result', async () => {
   const scripts = [];
-  const webContents = {
+  const browser = {
     isDestroyed: () => false,
     async executeJavaScript(script) {
       scripts.push(script);
@@ -100,13 +127,39 @@ test('command palette microphone reuses the Instance Whisper store and bounds it
     }
   };
 
-  const result = await runA0TagMicrophone(webContents);
+  const result = await runA0TagMicrophone(browser);
   assert.equal(result.text.length, 2048);
   assert.equal(result.sendImmediately, true);
   assert.match(scripts[0], /_whisper_stt\/webui\/whisper-stt-store\.js/);
   assert.match(scripts[0], /handleMicrophoneClick/);
-  assert.equal(await cancelA0TagMicrophone(webContents), true);
+  assert.equal(await cancelA0TagMicrophone(browser), true);
   assert.match(scripts[1], /__a0TagMicrophoneSessionV1/);
+});
+
+test('closing while the Instance loads its plugin cancels before microphone activation', async () => {
+  let loaded;
+  let recordings = 0;
+  const context = vm.createContext({
+    plugin: {
+      store: {
+        enabled: true,
+        ensureStatusLoaded: () => new Promise(resolve => { loaded = resolve; }),
+        handleMicrophoneClick() { recordings++; }
+      }
+    }
+  });
+  const browser = {
+    executeJavaScript(source) {
+      return vm.runInContext(source.replace("import('/plugins/_whisper_stt/webui/whisper-stt-store.js')", 'plugin'), context);
+    }
+  };
+  const result = runA0TagMicrophone(browser);
+  await nextTurn();
+  assert.equal(await cancelA0TagMicrophone(browser), true);
+  loaded();
+  assert.equal((await result).cancelled, true);
+  assert.equal(recordings, 0);
+  assert.equal(await cancelA0TagMicrophone(browser), false);
 });
 
 test('command palette reports the Instance Whisper download state before recording', async () => {
@@ -218,7 +271,7 @@ test('tagged headless run rejects duplicate result records', async () => {
 });
 
 test('controller registers only a ready lease and exact-applies a replace result', async () => {
-  let shortcutHandler;
+  const native = fakeNative();
   let failLeaseRefresh = false;
   const requests = [];
   const overlays = [];
@@ -258,14 +311,7 @@ test('controller registers only a ready lease and exact-applies a replace result
       env: {},
       leaseToken: 'local:abc123:1:gateway'
     }),
-    globalShortcut: {
-      register(shortcut, handler) {
-        assert.equal(shortcut, A0_TAG_SHORTCUT);
-        shortcutHandler = handler;
-        return true;
-      },
-      unregister() {}
-    },
+    native,
     spawn: () => fakeChild([
       { type: 'tag_result', context_id: 'ctx-1', mode: 'replace', text: 'Concise reply.', valid: true },
       { type: 'complete', context_id: 'ctx-1' }
@@ -279,7 +325,8 @@ test('controller registers only a ready lease and exact-applies a replace result
   });
 
   await controller.sync();
-  assert.equal(typeof shortcutHandler, 'function');
+  assert.equal(controller.snapshot().shortcut, A0_TAG_SHORTCUT);
+  assert.equal(native.events.listenerCount('tag.invoke'), 1);
   assert.equal(controller.snapshot().status, 'ready');
   assert.equal(await controller.invoke(), true);
   assert.deepEqual(requests.map((request) => request.action), [
@@ -291,6 +338,50 @@ test('controller registers only a ready lease and exact-applies a replace result
   assert.deepEqual(overlays.at(-1), ['complete', 'Response inserted.']);
   assert.equal(controller.snapshot().status, 'error');
   assert.match(controller.snapshot().message, /lease refresh unavailable/);
+  assert.equal(native.events.listenerCount('tag.invoke'), 0);
+  assert.deepEqual(native.payloads('tag.shortcut'), [{ enabled: true }, { enabled: false }]);
+});
+
+test('Rune releases a late shortcut grant if settings change or Launcher closes', async () => {
+  const config = { enabled: true, instanceKey: 'local:abc', defaultProfile: 'agent0' };
+  for (const dispose of [false, true]) {
+    let grant;
+    const native = fakeNative(new Promise(resolve => { grant = resolve; }));
+    const controller = new A0TagController({
+      native,
+      resolveLease: async () => ({ ready: true, leaseToken: 'lease' }),
+      registerFallback: () => assert.fail('No fallback is needed after cancellation.')
+    });
+    const first = controller.sync(config);
+    await nextTurn();
+    const second = controller.sync(config);
+    await nextTurn();
+    if (dispose) controller.dispose();
+    else await controller.sync({ ...config, enabled: false });
+    grant(true);
+    await Promise.all([first, second]);
+    assert.equal(controller.snapshot().status, 'disabled');
+    assert.equal(native.events.listenerCount('tag.invoke'), 0);
+    assert.deepEqual(native.payloads('tag.shortcut'), [{ enabled: true }, { enabled: false }]);
+  }
+});
+
+test('a repeated shortcut during lease resolution captures the foreground only once', async () => {
+  const native = fakeNative();
+  let captures = 0;
+  const controller = new A0TagController({
+    native,
+    getConfig: async () => ({ enabled: true, instanceKey: 'local:abc', defaultProfile: 'agent0' }),
+    resolveLease: async () => ({ ready: true, leaseToken: 'lease' }),
+    request: async () => { captures++; throw new Error('No editable target.'); }
+  });
+  await controller.sync();
+  native.events.emit('tag.invoke');
+  native.events.emit('tag.invoke');
+  await nextTurn();
+  assert.equal(captures, 1);
+  controller.dispose();
+  assert.equal(native.events.listenerCount('tag.invoke'), 0);
 });
 
 test('controller opens the command palette for inaccessible fields and reuses tagged headless action', async () => {
@@ -336,7 +427,7 @@ test('controller opens the command palette for inaccessible fields and reuses ta
       env: {},
       leaseToken: 'local:abc123:1:gateway'
     }),
-    globalShortcut: { register: () => true, unregister() {} },
+    native: fakeNative(),
     spawn: (_command, args) => {
       spawnedArgs = args;
       const child = fakeChild([
@@ -393,7 +484,7 @@ test('controller keeps protected fields fail-closed instead of opening the comma
       error.code = 'A0_TAG_PROTECTED_FIELD';
       throw error;
     },
-    globalShortcut: { register: () => true, unregister() {} },
+    native: fakeNative(),
     overlay: {
       focusComposer: () => false,
       showComposer: async () => { composerCalls += 1; return null; },
@@ -454,7 +545,7 @@ test('controller closes a composing palette when its lease is lost', async () =>
   let destroyed = 0;
   const controller = new A0TagController({
     resolveLease: async () => ({ ready: false, status: 'waiting_for_instance', message: 'Instance closed' }),
-    globalShortcut: { unregister() {} },
+    native: fakeNative(),
     overlay: {
       destroy: () => { destroyed += 1; },
       showStatus() {},
@@ -479,12 +570,34 @@ test('controller closes a composing palette when its lease is lost', async () =>
   assert.equal(destroyed, 1);
 });
 
+test('controller cancellation reaches the microphone permission check before a late grant', async () => {
+  let grant;
+  let signal;
+  const controller = new A0TagController({
+    resolveLease: async () => ({ ready: true, leaseToken: 'lease' }),
+    transcribeMicrophone: async (_key, current) => {
+      signal = current;
+      await new Promise(resolve => { grant = resolve; });
+      return { text: 'Stale transcription' };
+    }
+  });
+  controller.active = {
+    instanceKey: 'local:abc123', leaseToken: 'lease', eligible: true, composing: true
+  };
+  const session = controller.startComposerMicrophone();
+  await nextTurn();
+  await controller.cancelComposerMicrophone();
+  assert.equal(signal.aborted, true);
+  grant();
+  assert.deepEqual(await session, { cancelled: true });
+});
+
 test('profile discovery remains visible while an unsaved Instance choice is being configured', async () => {
   const controller = new A0TagController({
     getConfig: async () => ({ enabled: false }),
     resolveLease: async () => ({ ready: true }),
     request: async () => ({ profiles: [{ key: 'developer', label: 'Developer' }] }),
-    globalShortcut: { register: () => true, unregister() {} }
+    native: fakeNative()
   });
 
   const result = await controller.getProfiles('local:abc123');
@@ -525,13 +638,13 @@ test('GNOME Wayland fallback preserves other shortcuts and removes only its own 
   assert.match(paths, /custom0/);
 });
 
-test('controller uses the native fallback only when Electron cannot register', async () => {
+test('controller uses the GNOME fallback only when Rune cannot register', async () => {
   let fallbackRegistered = false;
   let fallbackRemoved = false;
   const controller = new A0TagController({
     getConfig: async () => ({ enabled: true, instanceKey: 'local:abc', defaultProfile: 'agent0' }),
     resolveLease: async () => ({ ready: true, leaseToken: 'lease' }),
-    globalShortcut: { register: () => false, unregister() {} },
+    native: fakeNative(false),
     registerFallback: () => { fallbackRegistered = true; return true; },
     unregisterFallback: () => { fallbackRemoved = true; }
   });
@@ -560,94 +673,131 @@ test('controller reports a settings read failure without an unhandled invocation
   assert.match(results[0].message, /state unavailable/);
 });
 
-test('overlay renders the owned microphone result and cancels an in-flight session', async () => {
-  const scripts = [];
+test('composer routes voice input to its Instance and cancels an in-flight session on native close', async () => {
+  const native = fakeNative();
   let cancelCalls = 0;
-  const windowRef = {
-    isDestroyed: () => false,
-    webContents: {
-      async executeJavaScript(script) {
-        scripts.push(script);
-      }
-    }
-  };
   const overlay = new A0TagOverlay({
+    native,
+    getMicrophoneStatus: async () => ({ enabled: true, modelSize: 'base' }),
     startMicrophone: async () => ({ text: 'Voice request', sendImmediately: false }),
     cancelMicrophone: async () => { cancelCalls += 1; }
   });
-  overlay.window = windowRef;
-
-  await overlay._toggleComposerMicrophone(windowRef);
-  assert.match(scripts[0], /renderA0TagMicrophone/);
-  assert.match(scripts[0], /Voice request/);
+  const submission = overlay.showComposer({ profiles: [{ key: 'agent0' }] });
+  const id = native.ready();
+  native.intent(id, 'a0-tag-compose://microphone');
+  await nextTurn();
+  const renders = native.payloads('tag.render');
+  assert.deepEqual(renders.map(item => item.view), ['composer', 'microphoneStatus', 'microphone']);
+  assert.match(renders[1].data.message, /prepare Whisper/);
+  assert.equal(renders[2].data.text, 'Voice request');
 
   let finishMicrophone;
-  overlay.startMicrophone = () => new Promise((resolve) => { finishMicrophone = resolve; });
-  const pending = overlay._toggleComposerMicrophone(windowRef);
-  await new Promise((resolve) => setImmediate(resolve));
-  overlay._cancelComposerMicrophone();
-  finishMicrophone({ cancelled: true });
-  await pending;
+  overlay.startMicrophone = () => new Promise(resolve => { finishMicrophone = resolve; });
+  native.intent(id, 'a0-tag-compose://microphone');
+  await nextTurn();
+  native.events.emit('window.closed', id);
+  assert.equal(await submission, null);
+  finishMicrophone({ text: 'Stale transcript' });
+  await nextTurn();
   assert.equal(cancelCalls, 1);
-  assert.equal(scripts.length, 1);
+  assert.equal(native.payloads('tag.render').filter(item => item.view === 'microphone').length, 1);
+  assert.deepEqual(native.events.eventNames(), []);
+  assert.deepEqual(native.payloads('tag.close'), []);
 });
 
-test('overlay expands the original-style menu and keeps selected host paths out of renderer state', async () => {
-  const scripts = [];
-  const selectedPaths = [path.resolve('/tmp/brief.txt'), path.resolve('/tmp/references')];
-  let bounds = { x: 100, y: 120, width: 690, height: 170 };
-  const windowRef = {
-    isDestroyed: () => false,
-    getBounds: () => ({ ...bounds }),
-    setBounds: (value) => { bounds = { ...value }; },
-    close() {},
-    webContents: {
-      async executeJavaScript(script) { scripts.push(script); }
-    }
-  };
+test('closing the composer while Whisper loads prevents a late recording', async () => {
+  const native = fakeNative();
+  let check;
+  let starts = 0;
   const overlay = new A0TagOverlay({
-    fixedComposerCanvas: false,
-    screen: { getDisplayMatching: () => ({ workArea: { y: 0 } }) },
-    selectAttachments: async () => selectedPaths
+    native,
+    getMicrophoneStatus: () => new Promise(resolve => { check = resolve; }),
+    startMicrophone: () => { starts++; }
   });
-  overlay.window = windowRef;
+  const pending = overlay.showComposer({ profiles: [{ key: 'agent0' }] });
+  const id = native.ready();
+  native.intent(id, 'a0-tag-compose://microphone');
+  native.intent(id, 'a0-tag-compose://cancel');
+  assert.equal(await pending, null);
+  check({ enabled: true });
+  await nextTurn();
+  assert.equal(starts, 0);
+  assert.deepEqual(native.payloads('tag.close'), [{ id }]);
+});
 
-  overlay._setComposerMenuOpen(windowRef, true);
-  assert.deepEqual(bounds, { x: 100, y: 20, width: 690, height: 270 });
-  await overlay._selectComposerAttachments(windowRef, 'file');
-  assert.deepEqual(bounds, { x: 100, y: 120, width: 690, height: 170 });
-  assert.deepEqual(overlay.composerAttachments.map((item) => item.path), selectedPaths);
-  assert.match(scripts.at(-1), /renderA0TagAttachments/);
-  assert.doesNotMatch(scripts.at(-1), /\/tmp\/brief/);
-
-  const completion = new Promise((resolve) => {
-    overlay.composerResolver = resolve;
-    overlay.composerPromise = Promise.resolve();
+test('composer resizes the native menu and keeps selected host paths out of renderer state', async () => {
+  const native = fakeNative();
+  const selectedPaths = [path.resolve('/tmp/brief.txt'), path.resolve('/tmp/references')];
+  let selected;
+  const overlay = new A0TagOverlay({
+    native,
+    selectAttachments: async (kind, parent) => {
+      selected = { kind, parent };
+      return [...selectedPaths, selectedPaths[0], 'relative.txt', path.parse(selectedPaths[0]).root];
+    }
   });
-  overlay._finishComposer({ action: 'submit', query: 'Read these', profile: 'agent0' });
-  assert.deepEqual(await completion, {
+  const pending = overlay.showComposer({ profiles: [{ key: 'agent0' }] });
+  const id = native.ready();
+  assert.deepEqual(native.payloads('tag.open'), [{ id, composer: true, interactive: true }]);
+  assert.deepEqual(native.payloads('window.focus'), [{ id }]);
+  native.intent(id, 'a0-tag-compose://attachments-menu-open');
+  native.events.emit('tag.blur', id);
+  assert.equal(native.payloads('tag.render').at(-1).view, 'closeMenu');
+  native.intent(id, 'a0-tag-compose://attachments-menu-open');
+  native.intent(id, 'a0-tag-compose://attach-file');
+  await nextTurn();
+  assert.deepEqual(selected, { kind: 'file', parent: id });
+  assert.deepEqual(native.payloads('tag.resize').map(item => item.expanded), [true, false, true, false]);
+  const attachments = native.payloads('tag.render').at(-1);
+  assert.equal(attachments.view, 'attachments');
+  assert.deepEqual(attachments.data.items, [
+    { label: 'brief.txt', kind: 'file' },
+    { label: 'references', kind: 'file' }
+  ]);
+  assert.doesNotMatch(JSON.stringify(attachments), /tmp/);
+  native.intent(id, 'a0-tag-compose://submit?query=Rejected&profile=absent');
+  native.intent(id, 'a0-tag-compose://submit?query=Read+these&profile=agent0');
+  assert.deepEqual(await pending, {
     action: 'submit',
     query: 'Read these',
     profile: 'agent0',
     attachmentPaths: selectedPaths
   });
+  assert.deepEqual(native.payloads('tag.close'), [{ id }]);
+  assert.deepEqual(native.events.eventNames(), []);
 });
 
-test('overlay keeps the Wayland composer fixed while exposing the menu canvas', () => {
-  const bounds = { x: 100, y: 20, width: 690, height: 270 };
-  let shape;
-  const windowRef = {
-    isDestroyed: () => false,
-    getBounds: () => ({ ...bounds }),
-    setShape: (value) => { shape = value; }
-  };
-  const overlay = new A0TagOverlay({ fixedComposerCanvas: true });
+test('inactive progress and stale events cannot copy, close or steal focus from another surface', () => {
+  const native = fakeNative();
+  const overlay = new A0TagOverlay({ native, suppressWorkingWindow: false });
+  overlay.showStatus('Working');
+  const first = native.ready();
+  assert.deepEqual(native.payloads('tag.open'), [{ id: first, composer: false, interactive: false }]);
+  assert.deepEqual(native.payloads('window.focus'), []);
+  native.intent(first, 'a0-tag-overlay://dismiss');
+  assert.deepEqual(native.payloads('tag.close'), []);
+  overlay.showResult({ message: 'Response', copyText: 'Exact copy text' });
+  const result = native.ready();
+  native.events.emit('window.closed', first);
+  native.intent(first, 'a0-tag-overlay://copy');
+  native.intent(result, 'a0-tag-overlay://copy?text=unexpected');
+  native.intent(result, 'a0-tag-overlay://copy');
+  native.intent(result, 'a0-tag-overlay://dismiss');
+  assert.deepEqual(native.payloads('tag.copy'), [{ text: 'Exact copy text' }]);
+  assert.deepEqual(native.payloads('tag.close'), [{ id: first }, { id: result }]);
+  assert.deepEqual(native.events.eventNames(), []);
+});
 
-  overlay._setComposerMenuOpen(windowRef, false);
-  assert.deepEqual(shape, [{ x: 0, y: 100, width: 690, height: 170 }]);
-  overlay._setComposerMenuOpen(windowRef, true);
-  assert.deepEqual(shape, [{ x: 0, y: 0, width: 690, height: 270 }]);
-  assert.deepEqual(windowRef.getBounds(), bounds);
+test('Wayland progress uses a bounded notification without opening or focusing a window', () => {
+  const native = fakeNative();
+  const notifications = [];
+  const overlay = new A0TagOverlay({
+    native, suppressWorkingWindow: true, notify: message => notifications.push(message)
+  });
+  overlay.showStatus('Working');
+  overlay.showStatus('x'.repeat(241));
+  assert.deepEqual(notifications, ['Working', 'x'.repeat(240)]);
+  assert.deepEqual(native.calls, []);
 });
 
 test('overlay accepts only its two exact shell intents and renders model text via textContent', () => {
@@ -689,16 +839,4 @@ test('overlay accepts only its two exact shell intents and renders model text vi
   assert.match(script, /message\.textContent/);
   assert.doesNotMatch(script, /a0TagScope|scope:/);
   assert.doesNotMatch(script, /innerHTML|ipcRenderer|require\(/);
-
-  const notifications = [];
-  class FakeNotification {
-    static isSupported() { return true; }
-    constructor(options) { this.options = options; }
-    show() { notifications.push(this.options); }
-    close() {}
-  }
-  const overlay = new A0TagOverlay({ suppressWorkingWindow: true, Notification: FakeNotification });
-  overlay.showStatus('Working');
-  assert.equal(overlay.window, null);
-  assert.deepEqual(notifications, [{ title: 'A0 Tag', body: 'Working', silent: true }]);
 });

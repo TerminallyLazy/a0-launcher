@@ -5,17 +5,8 @@ const path = require('node:path');
 const { after, test } = require('node:test');
 
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a0-launcher-state-store-'));
-const electronPath = require.resolve('electron');
-const previousElectronModule = require.cache[electronPath];
-require.cache[electronPath] = {
-  id: electronPath,
-  filename: electronPath,
-  loaded: true,
-  exports: {
-    app: { getPath: () => testRoot },
-    safeStorage: null
-  }
-};
+const previousDataDir = process.env.A0_LAUNCHER_DATA_DIR;
+process.env.A0_LAUNCHER_DATA_DIR = testRoot;
 const stateStorePath = require.resolve('./state_store');
 delete require.cache[stateStorePath];
 const stateStore = require('./state_store');
@@ -23,8 +14,8 @@ const stateStore = require('./state_store');
 after(() => {
   fs.rmSync(testRoot, { recursive: true, force: true });
   delete require.cache[stateStorePath];
-  if (previousElectronModule) require.cache[electronPath] = previousElectronModule;
-  else delete require.cache[electronPath];
+  if (previousDataDir === undefined) delete process.env.A0_LAUNCHER_DATA_DIR;
+  else process.env.A0_LAUNCHER_DATA_DIR = previousDataDir;
 });
 
 function settings(portPreferences, hostRoot) {

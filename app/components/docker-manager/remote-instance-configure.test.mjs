@@ -51,6 +51,14 @@ test('without saved credentials Configure behaves like the add form', () => {
   assert.equal(remoteCredentialEditAction({ saved: false, remember: true, username: 'dev', password: '' }).ok, false);
 });
 
+test('Configure prompts for legacy login without pre-filling credentials or changing them automatically', () => {
+  const html = loginFieldHtml({ saved: true, needsReentry: true, username: 'old-user' });
+  assert.match(html, /Re-enter your username and password/);
+  assert.match(html, /data-credentials-mode="change">Re-enter/);
+  assert.doesNotMatch(html, /old-user|No need to enter/);
+  assert.deepEqual(remoteCredentialEditAction({ saved: true, mode: 'keep' }), { ok: true, action: 'keep' });
+});
+
 test('saved credentials render as a saved state, not as empty inputs', () => {
   const html = loginFieldHtml({ saved: true, username: 'gf' });
   assert.match(html, /Credentials saved/);

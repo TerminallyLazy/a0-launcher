@@ -90,7 +90,7 @@ This scope owns:
 
 ## Work Guidance
 
-- Keep this layer reusable. Do not import Electron UI modules or renderer files.
+- Keep this layer reusable. Keep the adapter independent of Rune, the service transport and renderer code. Log examples use the bounded read-only action available to the renderer.
 - Do not add launcher-specific labels such as `Instances` here; translate low-level results in `shell/docker_manager`.
 - Prefer structured return values over throwing when the caller can recover or show a diagnostic.
 - Keep all Dockerode-specific assumptions behind this adapter.

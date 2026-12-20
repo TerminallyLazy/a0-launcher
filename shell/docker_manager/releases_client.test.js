@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { normalizeOfficialReleases } = require('./releases_client');
+const { normalizeOfficialReleases, listOfficialReleases } = require('./releases_client');
+const stateStore = require('./state_store');
 
 test('official release normalization includes current two-part tags', () => {
   const releases = normalizeOfficialReleases([
@@ -13,4 +14,27 @@ test('official release normalization includes current two-part tags', () => {
   ]);
 
   assert.deepEqual(releases.map((r) => r.tag), ['v1.20', 'v0.9.8']);
+});
+
+test('release discovery follows pagination with Node fetch and retains cached results offline', async (t) => {
+  let cache = null;
+  t.mock.method(stateStore, 'releasesCacheFile', () => 'fixture');
+  t.mock.method(stateStore, 'readJson', async () => cache);
+  t.mock.method(stateStore, 'writeJson', async (_, value) => { cache = value; });
+  const githubRepo = 'example/fixture';
+  const next = 'https://api.github.com/repos/example/fixture/releases?page=2';
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(url);
+    if (requests.length > 2) throw new Error('Offline');
+    return url === next
+      ? Response.json([{ tag_name: 'v1.0' }])
+      : Response.json([{ tag_name: 'v2.0' }], { headers: { link: '<' + next + '>; rel="next"' } });
+  });
+  const live = await listOfficialReleases({ githubRepo });
+  assert.deepEqual(live.releases.map((r) => r.tag), ['v2.0', 'v1.0']);
+  assert.equal(requests[1], next);
+  const fallback = await listOfficialReleases({ githubRepo, forceRefresh: true });
+  assert.equal(fallback.offline, true);
+  assert.deepEqual(fallback.releases, live.releases);
 });

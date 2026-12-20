@@ -1,6 +1,6 @@
 import { createInstanceVisual } from "../card-visuals.js";
 import { openInstanceAppearanceDialog } from "../instance-appearance-dialog.js";
-import { openAddRemoteInstanceDialog, openConfigureRemoteInstanceDialog } from "../remote-instance-dialog.js";
+import { REENTER_LOGIN_HINT, openAddRemoteInstanceDialog, openConfigureRemoteInstanceDialog } from "../remote-instance-dialog.js";
 import {
   createLocalInstanceButtonModel,
   openCreateLocalInstanceDialog
@@ -798,12 +798,26 @@ function openRenameInstanceDialog({ title, currentName, onRename }) {
   }, 0);
 }
 
+function credentialDialogState(credentials) {
+  const saved = credentials?.saved === true;
+  const needsReentry = saved && credentials.needsReentry === true;
+  return {
+    saved,
+    title: needsReentry ? "Re-enter credentials" : "Save credentials",
+    username: needsReentry ? "" : String(credentials?.username || ""),
+    hint: needsReentry
+      ? REENTER_LOGIN_HINT
+      : saved
+        ? "A password is already saved. Enter a password here only when saving a replacement."
+        : "Launcher uses the operating system’s secure storage."
+  };
+}
+
 function openInstanceCredentialsDialog({ displayName, credentials = null, onSave, onClear }) {
   const existing = document.getElementById("instanceCredentialsDialog");
   if (existing) existing.remove();
 
-  const saved = credentials?.saved === true;
-  const username = String(credentials?.username || "");
+  const { saved, title, username, hint } = credentialDialogState(credentials);
   const dialog = document.createElement("div");
   dialog.id = "instanceCredentialsDialog";
   dialog.className = "dm-dialog-backdrop";
@@ -812,7 +826,7 @@ function openInstanceCredentialsDialog({ displayName, credentials = null, onSave
   dialog.innerHTML = `
     <form class="dm-dialog" role="dialog" aria-modal="true" aria-labelledby="instanceCredentialsTitle">
       <div class="dm-dialog-header">
-        <h2 id="instanceCredentialsTitle" class="dm-dialog-title">Save credentials</h2>
+        <h2 id="instanceCredentialsTitle" class="dm-dialog-title">${title}</h2>
         <button class="button dm-dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
       </div>
       <div class="dm-dialog-body">
@@ -824,7 +838,7 @@ function openInstanceCredentialsDialog({ displayName, credentials = null, onSave
         <div class="dm-field">
           <label for="instanceCredentialsPassword">Password</label>
           <input id="instanceCredentialsPassword" class="dm-text-input" type="password" maxlength="4096" autocomplete="new-password" placeholder="${saved ? "Enter password to update" : "Password"}">
-          <div class="dm-field-hint">${saved ? "A password is already saved. Enter a password here only when saving a replacement." : "The launcher stores this with the operating system's secure storage."}</div>
+          <div class="dm-field-hint">${hint}</div>
         </div>
       </div>
       <div class="dm-dialog-footer dm-credentials-dialog-footer">
@@ -1542,7 +1556,7 @@ function renderDockerInstance(list, c, state) {
       disabled: !containerId || backgroundOperation?.type === "delete_instance",
       title: "Choose this Instance colour and icon"
     }),
-    menuButton("key", "Save credentials", () => {
+    menuButton("key", credentialDialogState(launcherCredentials).title, () => {
       openInstanceCredentialsDialog({
         displayName,
         credentials: launcherCredentials,
@@ -1730,7 +1744,7 @@ function renderRemoteInstance(list, remote, state) {
     disabled: !remote?.id,
     title: "Choose this Instance colour and icon"
   }));
-  menuItems.push(menuButton("key", "Save credentials", () => {
+  menuItems.push(menuButton("key", credentialDialogState(launcherCredentials).title, () => {
     openInstanceCredentialsDialog({
       displayName,
       credentials: launcherCredentials,
@@ -1851,6 +1865,7 @@ export {
   backgroundOperationCanStop,
   backgroundOperationLabel,
   computeCardMenuPlacement,
+  credentialDialogState,
   deleteInstanceStorageModel,
   emptyInstancesStateModel,
   instancePowerMenuConfig,

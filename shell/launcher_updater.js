@@ -1,0 +1,158 @@
+'use strict';
+
+const path = require('node:path');
+const semver = require('semver');
+const native = require('./native');
+const { stageDownload, verifyDownload } = require('./launcher_updater_artifacts');
+const {
+  formatLauncherVersion, normalizeLauncherVersion, releaseUrlForRepo, selectLauncherUpdateAsset
+} = require('./launcher_update');
+
+function installPrompt(mode, version) {
+  switch (mode) {
+    case 'macos-zip':
+      return { button: 'Install and restart', message: `Replace Launcher with ${version} and restart? The app must have the same signing team.` };
+    case 'macos-dmg':
+      return { button: 'Open disk image', message: 'Open the verified disk image and quit Launcher? Drag the app into Applications, then open it.' };
+    case 'windows-installer':
+      return { button: 'Open installer', message: 'Open the installer and quit Launcher? Its GitHub checksum matches. The installer may be unsigned.' };
+    case 'linux-appimage':
+      return { button: 'Install and restart', message: 'Replace the current AppImage and restart? Its GitHub checksum matches. The AppImage may be unsigned.' };
+    case 'linux-manual':
+      return { button: 'Show AppImage', message: 'Show the verified AppImage and quit Launcher? Move it to your preferred folder and run it there. The AppImage may be unsigned.' };
+    default:
+      throw new Error('Unsupported installation');
+  }
+}
+
+async function getRelease(repo, tag, userInitiated) {
+  if (!releaseUrlForRepo(repo)) throw new Error('Invalid repository');
+  const endpoint = tag ? `tags/${tag}` : 'latest';
+  const response = await fetch(`https://api.github.com/repos/${repo}/releases/${endpoint}`, {
+    headers: { Accept: 'application/vnd.github+json' },
+    redirect: 'error', signal: AbortSignal.timeout(userInitiated ? 15000 : 4000)
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('Release lookup failed');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > 1024 ** 2) throw new Error('Invalid release');
+    chunks.push(chunk);
+  }
+  const release = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const canonical = formatLauncherVersion(release?.tag_name);
+  if (!canonical || release.tag_name !== canonical || (tag && tag !== canonical) ||
+      release.draft !== false || release.prerelease !== false) {
+    // A new fork can have only experimental releases while its first stable
+    // release is being prepared. Never offer one as a stable upgrade.
+    if (!tag && !userInitiated) return undefined;
+    throw new Error('Invalid release');
+  }
+  return release;
+}
+
+function createUpdater({ repo, version, packaged, publish, beforeInstall, userDataPath }) {
+  let release;
+  let staged;
+  let busy = false;
+  let status = 'idle';
+
+  function report(state, message, extra = {}) {
+    status = state;
+    const info = { state, version: release?.tag_name || '', message, ...extra };
+    publish(info);
+    return { ok: state !== 'error' && state !== 'disabled', status: state, ...info };
+  }
+
+  async function run(operation) {
+    if (busy || status === 'installing') return { ok: false, status: 'busy' };
+    if (!packaged) return report('disabled', 'Updates are available in packaged builds.');
+    busy = true;
+    try {
+      return await operation();
+    } catch {
+      const message = {
+        checking: 'Could not check for Launcher updates.',
+        downloading: 'Could not download and verify this release.',
+        installing: 'Could not install this update. Please try again.'
+      }[status];
+      return report('error', message || 'Launcher update failed.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function checkRelease(userInitiated, tag, latest) {
+    staged = release = undefined;
+    report('checking', 'Checking for updates…');
+    release = await (latest ?? getRelease(repo, tag, userInitiated));
+    if (!release) return report('disabled', 'No stable Launcher release is available.');
+    if (!tag && !semver.gt(normalizeLauncherVersion(release.tag_name), normalizeLauncherVersion(version))) {
+      return report('up-to-date', 'Launcher is up to date.');
+    }
+    return report('update-available', `Launcher ${release.tag_name} is available.`);
+  }
+
+  async function download() {
+    if (!release || status !== 'update-available') return { ok: false, status };
+    const tag = release.tag_name;
+    const progress = fraction => report('downloading', `Downloading Launcher ${tag}…`, { progress: fraction });
+    progress(0);
+    const { mode } = await native.request('updateCapabilities');
+    const asset = selectLauncherUpdateAsset(release, { repo, mode, arch: process.arch });
+    if (!asset) return report('error', 'No verifiable download for this platform.');
+    const file = await stageDownload(asset, userDataPath, progress);
+    staged = { ...asset, path: file };
+    return ready();
+  }
+
+  function ready() {
+    const { button } = installPrompt(staged.mode, staged.version);
+    return report('downloaded', `Launcher ${staged.version} verified.`, { progress: 1, button });
+  }
+
+  async function install() {
+    if (!staged || status !== 'downloaded') return { ok: false, status };
+    const { mode, version, sha256, size } = staged;
+    const prompt = installPrompt(mode, version);
+    if (await native.request('confirmUpdate', { version, repo, ...prompt }) !== true) return ready();
+    report('installing', `Preparing Launcher ${version}…`);
+    await verifyDownload(staged);
+    const resume = await beforeInstall();
+    try {
+      const { action } = await native.request('applyUpdate', {
+        mode, path: staged.path, sha256, size, version: normalizeLauncherVersion(version)
+      });
+      if (action === 'open' || action === 'show') {
+        const target = action === 'open' ? staged.path : path.dirname(staged.path);
+        if (await native.request('openPath', { path: target }) !== true) throw new Error('Installer did not open');
+      } else if (action !== 'restart' && action !== 'quit') {
+        throw new Error('Unknown installer response');
+      }
+      native.post(action === 'restart' ? 'app.restart' : 'app.quit');
+      return { ok: true, status: 'installing', version };
+    } catch (error) {
+      // Launcher stays open when native verification or the installer fails.
+      await resume?.();
+      throw error;
+    }
+  }
+
+  return {
+    check: ({ userInitiated = false, latest } = {}) => run(() => checkRelease(userInitiated, undefined, latest)),
+    download: () => run(download),
+    install: () => run(install),
+    debugReinstall: value => run(async () => {
+      const tag = typeof value === 'string' && formatLauncherVersion(value);
+      if (!tag) return report('error', 'Enter a Launcher version such as v1.11.');
+      await checkRelease(true, tag);
+      return download();
+    })
+  };
+}
+
+module.exports = { createUpdater, getRelease };

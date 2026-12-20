@@ -58,8 +58,8 @@ window.dockerManagerActions = {
     const result = await api?.retryHostGateway?.(id);
     return !isError(result);
   },
-  async hostGatewayCommand(id, action) {
-    const result = await api?.hostGatewayCommand?.(id, action);
+  async hostGatewayCommand(id, action, options) {
+    const result = await api?.hostGatewayCommand?.(id, action, options);
     return isError(result) ? false : result;
   },
   async setLocalInstanceAppearance(containerId, appearance) {

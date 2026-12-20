@@ -39,6 +39,7 @@ const {
   backgroundOperationCanStop,
   backgroundOperationLabel,
   computeCardMenuPlacement,
+  credentialDialogState,
   deleteInstanceStorageModel,
   dockerInstanceRuntimeSummary,
   emptyInstancesStateModel,
@@ -55,6 +56,16 @@ const {
   workspaceStorageFolderAvailable
 } = await import('./local-testing.js');
 const { createInstanceVisual } = await import('../card-visuals.js');
+
+test('a legacy local login asks for re-entry while keeping the Clear action', () => {
+  const legacy = credentialDialogState({ saved: true, needsReentry: true, username: 'old-user' });
+  assert.equal(legacy.title, 'Re-enter credentials');
+  assert.equal(legacy.saved, true);
+  assert.equal(legacy.username, '');
+  assert.match(legacy.hint, /restore automatic sign-in/);
+  assert.equal(credentialDialogState({ saved: true, username: 'new-user' }).username, 'new-user');
+  assert.equal(credentialDialogState(null).saved, false);
+});
 
 function fakeClassList(initial = []) {
   const values = new Set(initial);

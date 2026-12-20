@@ -10,8 +10,9 @@ Scripts should be deterministic, easy to run from Linux, and conservative about 
 
 This scope owns:
 
-- `write-build-info.js`: writes `shell/build-info.json` so the shell knows which GitHub repository to use for launcher content when no runtime override is set.
-- `bootstrap-macos.sh`: macOS bootstrap helper for local development.
+- `write-build-info.js`: writes `shell/build-info.json` so the shell knows which GitHub repository to use for launcher content and updates in a packaged build.
+- `bootstrap-macos.sh` checks macOS prerequisites, uses the portable Node 24 distribution and installs a missing pinned Rune CLI locally for packaging. Keep download digests aligned with the CI version.
+- `smoke.js` runs the real application against a synthetic loopback Instance. `smoke-view.js` drives only trusted test documents. The parent server must remain confined to 127.0.0.1 on an ephemeral port. Never enable Docker, CLI installation or real profiles in this mode.
 
 ## Local Contracts
 
@@ -33,6 +34,7 @@ After script changes, run:
 
 ```bash
 node --check scripts/write-build-info.js
+npm run test:smoke
 git diff --check
 ```
 

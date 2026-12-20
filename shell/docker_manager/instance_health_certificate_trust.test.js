@@ -74,6 +74,13 @@ test('without the opt-in the probe keeps rejecting an untrusted certificate', as
   });
 });
 
+test('even an opted-in probe refuses URL credentials before opening a connection', async () => {
+  const result = await requestInstanceHealth('https://test:synthetic@127.0.0.1:1/api/health', 2000, {
+    trustCertificate: true
+  });
+  assert.deepEqual(result, { online: false, error: 'Credentials are not allowed in a health URL' });
+});
+
 test('with the opt-in the probe accepts an unknown issuer when the certificate names the host', async () => {
   await withHttpsServer(async (port) => {
     const result = await requestInstanceHealth(`https://127.0.0.1:${port}/api/health`, 2000, { trustCertificate: true });

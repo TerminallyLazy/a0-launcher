@@ -5,14 +5,8 @@ const path = require('node:path');
 const { after, test } = require('node:test');
 
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a0-launcher-catalog-'));
-const electronPath = require.resolve('electron');
-const previousElectron = require.cache[electronPath];
-require.cache[electronPath] = {
-  id: electronPath,
-  filename: electronPath,
-  loaded: true,
-  exports: { app: { getPath: () => testRoot }, safeStorage: null }
-};
+const previousDataDir = process.env.A0_LAUNCHER_DATA_DIR;
+process.env.A0_LAUNCHER_DATA_DIR = testRoot;
 const adapter = require('../docker_adapter/getDocker');
 const releasesClient = require('./releases_client');
 const stateStore = require('./state_store');
@@ -21,8 +15,8 @@ const managerPath = require.resolve('./index');
 after(() => {
   fs.rmSync(testRoot, { recursive: true, force: true });
   delete require.cache[managerPath];
-  if (previousElectron) require.cache[electronPath] = previousElectron;
-  else delete require.cache[electronPath];
+  if (previousDataDir === undefined) delete process.env.A0_LAUNCHER_DATA_DIR;
+  else process.env.A0_LAUNCHER_DATA_DIR = previousDataDir;
 });
 
 test('release catalog works without Docker and preserves cached/offline and reachable-runtime behavior', async (t) => {

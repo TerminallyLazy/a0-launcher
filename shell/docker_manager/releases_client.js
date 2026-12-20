@@ -1,5 +1,3 @@
-const { net } = require('electron');
-
 const stateStore = require('./state_store');
 const {
   compareReleaseTagsDescending,
@@ -52,8 +50,9 @@ async function fetchAllReleases(githubRepo) {
     }
     pages += 1;
 
-    const res = await net.fetch(url, {
+    const res = await fetch(url, {
       method: 'GET',
+      signal: AbortSignal.timeout(15_000),
       headers: {
         'Accept': 'application/vnd.github.v3+json',
         'User-Agent': 'A0-Launcher'

@@ -1,20 +1,27 @@
-const { app, BrowserWindow, WebContentsView, Menu, net, ipcMain, shell, nativeImage, protocol, dialog, systemPreferences, globalShortcut, screen, clipboard, Notification, session: electronSession } = require('electron');
+'use strict';
+
+// stdout is reserved for the Rune service protocol. Even dependency logging
+// must stay off the reply stream.
+const { Console } = require('node:console');
+global.console = new Console(process.stderr);
+const { version: APP_VERSION } = require('../package.json');
+const { getUserDataPath } = require('./platform');
+const { resolveContent } = require('./content');
+const { createUpdater, getRelease } = require('./launcher_updater');
+const { InstanceBrowser } = require('./instance_browser');
+const native = require('./native');
+const PACKAGED = process.env.A0_LAUNCHER_PACKAGED === '1';
+const SMOKE = process.env.A0_LAUNCHER_SMOKE === '1';
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 const os = require('node:os');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const childProcess = require('node:child_process');
-const { createHash } = require('node:crypto');
-const { Readable, Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
 const dockerManager = require('./docker_manager');
 const developerProjects = require('./developer_projects');
-const { createCertificateTrust } = require('./remote_certificate_trust');
 const {
   normalizeInstanceColor,
   normalizeInstanceIcon,
-  loadInstanceFavicon,
   normalizeHttpUrl,
   instanceUiSectionUrl,
   instanceUiSectionScript,
@@ -22,24 +29,11 @@ const {
   isAllowedRemoteInstanceUrl,
   isAllowedInstanceTabNavigationUrl,
   makeTabKey,
-  webUiLoginRequestForTarget,
-  loginCredentialsFromRequest,
-  instanceLoginRedirectSucceeded,
-  credentialSavePromptDecision,
-  instanceTabLoginRecoveryTarget,
-  cliCredentialsAllowedForTarget,
+  resolveInstanceCredentials,
   makeTabsSnapshot,
   reorderAttachedInstanceTabs,
-  findInstanceTabByWebContents,
-  instanceContextMenuActions,
-  reloadInstanceWebContents,
-  isInstanceTabReloadShortcut,
-  instanceTabZoomDelta,
-  instanceTabShortcutTarget,
-  embeddedInstanceContentBounds,
-  detachedInstanceContentBounds
+  instanceShortcutAction
 } = require('./instance_tabs');
-const { formatLauncherVersion } = require('./launcher_update');
 const {
   hostAccessMatchesGateway,
   hostAccessInstanceKey,
@@ -52,10 +46,10 @@ const {
   gatewayHelpSupportsLauncher,
   gatewayHostUrl,
   launcherGatewayId,
-  launcherUserAgent,
   publicGatewayStatus
 } = require('./host_gateway');
 const {
+  systemPreferences,
   ensureMacAccessibilityPermission,
   ensureMacMicrophonePermission,
   localizeMacPermissionStatus,
@@ -69,17 +63,6 @@ const {
   runA0CliUpdate,
   shouldInstallA0Cli
 } = require('./a0_cli_install');
-const {
-  cleanupLauncherUpdaterArtifacts,
-  writeLauncherUpdaterInstallMarker
-} = require('./launcher_updater_artifacts');
-const { resolveLauncherUpdaterLogPath } = require('./launcher_updater_install_options');
-const {
-  resolveLauncherWindowsReleaseArchFallback,
-  resolveLauncherDebugReleaseAssetUrl,
-  resolveLauncherDebugReleaseTag,
-  stageLauncherDebugRelease
-} = require('./launcher_updater_debug_release');
 const {
   A0TagController,
   A0TagOverlay,
@@ -98,17 +81,8 @@ const HOST_BROWSER_PREPARE_TIMEOUT_MS = 75_000;
 const COMPUTER_USE_RESUME_ARG = '--a0-resume-computer-use=';
 const MAC_ACCESSIBILITY_SETUP_TIMEOUT_MS = 115000;
 
-if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal');
-}
-
-// Handle Squirrel.Windows startup events
-if (require('electron-squirrel-startup')) {
-  app.quit();
-}
-
 // Constants
-const DEFAULT_GITHUB_REPO = 'agent0ai/a0-launcher';
+const DEFAULT_GITHUB_REPO = 'TerminallyLazy/a0-launcher';
 const BUILD_INFO_FILE = path.join(__dirname, 'build-info.json');
 const GITHUB_REPO_ENV_VAR = 'A0_LAUNCHER_GITHUB_REPO';
 const LOCAL_REPO_ENV_VAR = 'A0_LAUNCHER_LOCAL_REPO';
@@ -118,7 +92,8 @@ const PUBLIC_RESOURCE_LINKS = Object.freeze({
   apiDashboard: 'https://www.agent-zero.ai/p/community/api-dashboard/',
   support: 'https://discord.gg/8bz37YKSwT'
 });
-const developerProjectCleanupOwners = new Set();
+// The main Launcher document alone may authorize a developer project.
+const PROJECT_OWNER = 1;
 
 function isTruthyEnv(value) {
   const v = (value || '').trim().toLowerCase();
@@ -133,18 +108,18 @@ function normalizeGithubRepo(value) {
 
   // HTTPS GitHub URL (with optional credentials and optional .git suffix)
   const httpsMatch = cleaned.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (httpsMatch?.[1]) return httpsMatch[1];
+  if (httpsMatch?.[1]) return httpsMatch[1].replace(/\.git$/, '');
 
   // SSH GitHub URL (git@github.com:owner/repo.git)
   const sshMatch = cleaned.match(/github\.com:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\.git)?$/);
-  if (sshMatch?.[1]) return sshMatch[1];
+  if (sshMatch?.[1]) return sshMatch[1].replace(/\.git$/, '');
 
   return '';
 }
 
 function getGithubRepo() {
   const fromEnv = normalizeGithubRepo(process.env[GITHUB_REPO_ENV_VAR]);
-  if (fromEnv) return fromEnv;
+  if (!PACKAGED && fromEnv) return fromEnv;
 
   try {
     const raw = fsSync.readFileSync(BUILD_INFO_FILE, 'utf8');
@@ -156,16 +131,6 @@ function getGithubRepo() {
   }
 
   return DEFAULT_GITHUB_REPO;
-}
-
-function defaultAppRepoArg(argv = process.argv) {
-  if (!process.defaultApp) return '';
-  for (const rawArg of Array.isArray(argv) ? argv.slice(1) : []) {
-    const arg = String(rawArg || '').trim();
-    if (!arg || arg.startsWith('-')) continue;
-    return arg;
-  }
-  return '';
 }
 
 function computerUseResumeIdentity(argv = process.argv) {
@@ -188,15 +153,16 @@ function isLocalRepoContentDir(dir) {
 }
 
 function resolveLocalRepoDir() {
+  if (PACKAGED && !SMOKE) return '';
   const rawPath = (process.env[LOCAL_REPO_ENV_VAR] || '').trim();
   const useLocalFromCwd = isTruthyEnv(process.env[USE_LOCAL_CONTENT_ENV_VAR]);
-  const defaultAppPath = defaultAppRepoArg();
-  const useCwdFallback = useLocalFromCwd || process.defaultApp || !app.isPackaged;
+  const useCwdFallback = useLocalFromCwd || !PACKAGED;
 
   const candidates = [];
   if (rawPath) candidates.push(path.resolve(process.cwd(), rawPath));
-  if (defaultAppPath) candidates.push(path.resolve(process.cwd(), defaultAppPath));
   if (useCwdFallback) candidates.push(process.cwd());
+
+  if (!PACKAGED) candidates.push(path.resolve(__dirname, '..'));
 
   for (const dir of candidates) {
     if (isLocalRepoContentDir(dir)) {
@@ -210,53 +176,24 @@ function resolveLocalRepoDir() {
 const LOCAL_REPO_DIR = resolveLocalRepoDir();
 const USING_LOCAL_CONTENT = !!LOCAL_REPO_DIR;
 let pendingComputerUseResume = computerUseResumeIdentity();
-const LOCAL_INDEX_FILE = USING_LOCAL_CONTENT ? path.join(LOCAL_REPO_DIR, 'app', 'index.html') : '';
 
 const GITHUB_REPO = getGithubRepo();
-const GITHUB_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
-const CONTENT_ASSET_NAME = 'content.json';
-const SPLASH_ENTRY_ANIMATION_MS = 600;
-const SPLASH_EXIT_ANIMATION_MS = 120;
-
-if (USING_LOCAL_CONTENT) {
-  console.log(`Using local dev content: ${LOCAL_INDEX_FILE}`);
-} else {
-  console.log(`Using GitHub content repo: ${GITHUB_REPO}`);
-}
-
-// Paths
-const USER_DATA_DIR = app.getPath('userData');
-const CONTENT_DIR = path.join(USER_DATA_DIR, 'app_content');
-const META_FILE = path.join(USER_DATA_DIR, 'content_meta.json');
-const CONTENT_STAGING_PREFIX = 'app_content_pending-';
-const CONTENT_BACKUP_PREFIX = 'app_content_previous-';
-const CONTENT_REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 8, retryDelay: 150 };
-const CONTENT_SWAP_MAX_RETRIES = 8;
-const CONTENT_SWAP_RETRY_DELAY_MS = 150;
-
-let mainWindow;
-let contentInitialized = false;
+const USER_DATA_DIR = getUserDataPath();
+const DOWNLOADS = process.env.A0_LAUNCHER_DOWNLOADS || path.join(os.homedir(), 'Downloads');
+const RESUME_FILE = path.join(USER_DATA_DIR, 'resume-computer-use.json');
+let content = null;
+let showingApp = false;
+let closing = false;
+let launcherUpdate = { state: 'idle' };
 let instanceTabs = new Map();
 let activeInstanceTabId = '';
 let instanceTabBounds = null;
 let instanceTabSeq = 0;
-const observedInstanceLoginSessions = new WeakSet();
-let launcherUpdateDismissed = false;
-let launcherAutoUpdater = null;
-let launcherUpdateCheckPromise = null;
-let launcherUpdateDownloadPromise = null;
-let launcherUpdateState = {
-  state: 'idle',
-  message: '',
-  progress: null,
-  version: ''
-};
-let mainWindowMode = '';
-let mainWindowCreatedAt = 0;
-let hostGatewayQuitPending = false;
 let a0CliEnsurePromise = null;
 let a0CliEnsureState = 'idle';
 let a0CliResolvedBinary = '';
+let a0CliCommandBinary = '';
+let pausedGatewayTabs = null;
 const pendingComputerUseSetup = new Set();
 let a0TagController = null;
 let gnomeA0TagShortcut = null;
@@ -273,7 +210,7 @@ const hostGatewaySupervisor = new HostGatewaySupervisor({
     const tab = instanceTabForGatewayLease(leaseKey);
     if (!tab) return;
     const displayStatus = process.platform === 'darwin'
-      ? localizeMacPermissionStatus(status, { isPackaged: app.isPackaged })
+      ? localizeMacPermissionStatus(status, { isPackaged: PACKAGED })
       : status;
     tab.hostAccess = {
       ...(tab.hostAccess || {}),
@@ -288,1238 +225,69 @@ const hostGatewaySupervisor = new HostGatewaySupervisor({
   }
 });
 
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
-/**
- * Fetch the latest release info from GitHub
- */
-async function fetchLatestRelease() {
-  try {
-    const response = await net.fetch(GITHUB_API_URL, {
-      headers: {
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'A0-Launcher'
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
-
-    return await response.json();
-  } catch (error) {
-    console.error('Failed to fetch latest release:', error);
-    return null;
-  }
-}
-
-/**
- * Read local content metadata
- */
-async function readLocalMeta() {
-  try {
-    const data = await fs.readFile(META_FILE, 'utf8');
-    return JSON.parse(data);
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      console.log('No local meta file found, will download content');
-    } else {
-      console.error('Error reading meta file:', error);
-    }
-    return null;
-  }
-}
-
-/**
- * Write local content metadata
- */
-async function writeLocalMeta(data) {
-  await fs.writeFile(META_FILE, JSON.stringify(data, null, 2), 'utf8');
-}
-
-function parseTimestamp(value) {
-  const timestamp = new Date(value || '').getTime();
-  return Number.isFinite(timestamp) ? timestamp : 0;
-}
-
-function getLocalContentTimestamp(localMeta) {
-  if (localMeta?.version === 'dev-local') {
-    console.log('Ignoring legacy dev-local content metadata for release updates');
-    return 0;
-  }
-
-  return parseTimestamp(localMeta?.published_at);
-}
-
-function getRemoteContentTimestamp(latestRelease, contentAsset) {
-  return Math.max(
-    parseTimestamp(latestRelease?.published_at),
-    parseTimestamp(contentAsset?.updated_at)
-  );
-}
-
-function isLauncherUpdateActionable(state = launcherUpdateState.state) {
-  return ['update-available', 'downloading', 'downloaded', 'installing'].includes(state);
-}
-
-function publishLauncherUpdateState(extra = {}) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-
-  const payload = {
-    ...launcherUpdateState,
-    readyToContinue: contentInitialized,
-    ...extra
-  };
-
-  mainWindow.webContents.send('launcher-update-status', payload);
-  if (isLauncherUpdateActionable(payload.state)) {
-    mainWindow.webContents.send('launcher-update-available', payload);
-  }
-}
-
-function setLauncherUpdateState(patch = {}) {
-  launcherUpdateState = {
-    ...launcherUpdateState,
-    ...patch
-  };
-
-  if (!Object.prototype.hasOwnProperty.call(patch, 'progress')) {
-    launcherUpdateState.progress = null;
-  }
-  if (!Object.prototype.hasOwnProperty.call(patch, 'version')) {
-    launcherUpdateState.version = launcherUpdateState.version || '';
-  }
-  if (!Object.prototype.hasOwnProperty.call(patch, 'message')) {
-    launcherUpdateState.message = launcherUpdateState.message || '';
-  }
-
-  publishLauncherUpdateState();
-}
-
-function shouldEnableLauncherAutoUpdate() {
-  return app.isPackaged;
-}
-
-function loadLauncherAutoUpdater() {
-  if (launcherAutoUpdater) return launcherAutoUpdater;
-
-  try {
-    ({ autoUpdater: launcherAutoUpdater } = require('electron-updater'));
-  } catch (error) {
-    console.warn('[launcher-update] electron-updater is unavailable.', error);
-    launcherAutoUpdater = null;
-  }
-
-  return launcherAutoUpdater;
-}
-
-async function appendLauncherUpdaterPersistentLog(logPath, message, details = null) {
-  const resolvedLogPath = String(logPath || '').trim();
-  const normalizedMessage = String(message || '').trim();
-  if (!resolvedLogPath || !normalizedMessage) return;
-
-  const lines = [
-    `${new Date().toISOString()} [a0-launcher/updater] ${normalizedMessage}`
-  ];
-
-  if (details && typeof details === 'object') {
+const updater = SMOKE ? null : createUpdater({
+  repo: GITHUB_REPO,
+  version: APP_VERSION,
+  packaged: PACKAGED,
+  userDataPath: USER_DATA_DIR,
+  publish: publishLauncherUpdate,
+  async beforeInstall() {
+    const resume = await pauseHostGatewaysForCli();
     try {
-      lines.push(JSON.stringify(details));
+      await runA0CliUpdate(await ensureA0CliInstalled());
     } catch {
-      // Best-effort diagnostics only.
+      console.warn('[launcher] CLI update failed. Continuing with Launcher update.');
     }
+    return resume;
   }
-
-  try {
-    await fs.mkdir(path.dirname(resolvedLogPath), { recursive: true });
-    await fs.appendFile(resolvedLogPath, `${lines.join('\n')}\n`, 'utf8');
-  } catch {
-    // Persistent updater logging must never block launch or install handoff.
-  }
-}
-
-function resolveLauncherUpdaterLogPathForCurrentRun() {
-  return resolveLauncherUpdaterLogPath({
-    userDataPath: app.getPath('userData')
-  });
-}
-
-function isLauncherNetworkOnline() {
-  try {
-    return !net || typeof net.isOnline !== 'function' || net.isOnline();
-  } catch {
-    return true;
-  }
-}
-
-function formatLauncherUpdateError(context, error) {
-  const detail = error && typeof error.message === 'string' ? error.message : String(error || 'Unknown error');
-  return `${context} ${detail}`;
-}
-
-function reportLauncherUpdateFailure(context, error) {
-  const message = formatLauncherUpdateError(context, error);
-  console.warn('[launcher-update]', message);
-  setLauncherUpdateState({
-    state: 'error',
-    message,
-    progress: null,
-    version: ''
-  });
-  return { summary: message };
-}
-
-function resolveLauncherDebugReinstallRequestVersion(payload = {}) {
-  if (typeof payload === 'string') {
-    return payload.trim();
-  }
-
-  if (payload && typeof payload === 'object') {
-    return String(payload.version || '').trim();
-  }
-
-  return '';
-}
-
-async function fetchLauncherUpdateMetadataText(metadataUrl) {
-  const response = await net.fetch(metadataUrl, {
-    headers: {
-      accept: 'text/yaml, text/x-yaml, text/plain, */*'
-    }
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Could not download launcher update metadata ${metadataUrl} (${response.status} ${response.statusText || 'Unknown'}).`
-    );
-  }
-
-  return await response.text();
-}
-
-async function downloadLauncherUpdateAssetToFile(assetUrl, destinationPath, { onProgress } = {}) {
-  const response = await net.fetch(assetUrl, {
-    headers: {
-      accept: 'application/octet-stream, */*'
-    }
-  });
-
-  if (!response.ok || !response.body) {
-    throw new Error(
-      `Could not download launcher update asset ${assetUrl} (${response.status} ${response.statusText || 'Unknown'}).`
-    );
-  }
-
-  const totalBytes = Number(response.headers.get('content-length')) || 0;
-  const destinationDir = path.dirname(destinationPath);
-  const temporaryPath = path.join(destinationDir, `temp-${path.basename(destinationPath)}`);
-  const hash = createHash('sha512');
-  let downloadedBytes = 0;
-
-  await fs.mkdir(destinationDir, { recursive: true });
-  await fs.rm(temporaryPath, { force: true });
-  await fs.rm(destinationPath, { force: true });
-
-  const hashAndProgress = new Transform({
-    transform(chunk, _encoding, callback) {
-      hash.update(chunk);
-      downloadedBytes += chunk.length;
-      onProgress?.({
-        downloadedBytes,
-        totalBytes,
-        progress: totalBytes > 0 ? downloadedBytes / totalBytes : null
-      });
-      callback(null, chunk);
-    }
-  });
-
-  try {
-    await pipeline(Readable.fromWeb(response.body), hashAndProgress, fsSync.createWriteStream(temporaryPath));
-    await fs.rename(temporaryPath, destinationPath);
-  } catch (error) {
-    await fs.rm(temporaryPath, { force: true });
-    throw error;
-  }
-
-  return {
-    sha512: hash.digest('base64'),
-    size: downloadedBytes
-  };
-}
-
-async function downloadLauncherWindowsUpdateWithArchFallback(autoUpdater) {
-  if (process.platform !== 'win32') return null;
-
-  const updateInfoAndProvider = autoUpdater?.updateInfoAndProvider;
-  const updateInfo = updateInfoAndProvider?.info || null;
-  const fallback = resolveLauncherWindowsReleaseArchFallback(updateInfo, process.arch);
-  if (!fallback) return null;
-
-  const publishConfig = await autoUpdater.configOnDisk.value;
-  const tag = resolveLauncherDebugReleaseTag(updateInfo?.version || '');
-  const installerUrl = resolveLauncherDebugReleaseAssetUrl({
-    publishConfig,
-    tag,
-    fileName: fallback.expectedFileName
-  });
-  const downloadedUpdateHelper = await autoUpdater.getOrCreateDownloadHelper();
-  const pendingDir = downloadedUpdateHelper.cacheDirForPendingUpdate;
-  const destinationPath = path.join(pendingDir, fallback.expectedFileName);
-  const logPath = resolveLauncherUpdaterLogPathForCurrentRun();
-
-  await appendLauncherUpdaterPersistentLog(logPath, 'Windows update metadata is missing the current arch installer; using the canonical release asset fallback.', {
-    actualFiles: fallback.actualFiles,
-    currentArch: process.arch,
-    expectedArch: fallback.expectedArch,
-    expectedFileName: fallback.expectedFileName,
-    installerUrl,
-    targetVersion: updateInfo?.version || ''
-  });
-
-  await downloadedUpdateHelper.clear();
-
-  setLauncherUpdateState({
-    state: 'downloading',
-    message: 'Downloading update...',
-    progress: null,
-    version: formatLauncherVersion(updateInfo?.version || '')
-  });
-
-  const downloadedFile = await downloadLauncherUpdateAssetToFile(installerUrl, destinationPath, {
-    onProgress({ progress }) {
-      if (!Number.isFinite(progress)) return;
-      const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
-      setLauncherUpdateState({
-        state: 'downloading',
-        message: `Downloading update ${percent}%`,
-        progress,
-        version: formatLauncherVersion(updateInfo?.version || '')
-      });
-    }
-  });
-
-  const fileInfo = {
-    url: new URL(installerUrl),
-    info: {
-      url: fallback.expectedFileName,
-      sha512: downloadedFile.sha512,
-      size: String(downloadedFile.size)
-    }
-  };
-  const normalizedUpdateInfo = {
-    ...updateInfo,
-    files: [fileInfo.info],
-    path: fallback.expectedFileName,
-    sha512: downloadedFile.sha512
-  };
-
-  await downloadedUpdateHelper.setDownloadedFile(
-    destinationPath,
-    null,
-    normalizedUpdateInfo,
-    fileInfo,
-    fallback.expectedFileName,
-    true
-  );
-  autoUpdater.updateInfoAndProvider = {
-    info: normalizedUpdateInfo,
-    provider: updateInfoAndProvider.provider
-  };
-
-  const version = formatLauncherVersion(normalizedUpdateInfo.version);
-  setLauncherUpdateState({
-    state: 'downloaded',
-    message: version ? `Update ${version} is ready to install.` : 'Update ready to install.',
-    progress: null,
-    version
-  });
-
-  return {
-    ok: true,
-    status: 'downloaded',
-    version
-  };
-}
-
-async function checkForLauncherUpdates({ userInitiated = false } = {}) {
-  if (!shouldEnableLauncherAutoUpdate()) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  const autoUpdater = loadLauncherAutoUpdater();
-  if (!autoUpdater) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  if (launcherUpdateCheckPromise) {
-    return launcherUpdateCheckPromise;
-  }
-
-  if (!isLauncherNetworkOnline()) {
-    const message = 'Update check skipped while offline.';
-    setLauncherUpdateState({
-      state: 'offline',
-      message,
-      progress: null,
-      version: ''
-    });
-    return { ok: false, reason: 'offline', message };
-  }
-
-  launcherUpdateCheckPromise = (async () => {
-    try {
-      const result = await autoUpdater.checkForUpdates();
-      const version = formatLauncherVersion(result?.updateInfo?.version);
-      return {
-        ok: true,
-        status: launcherUpdateState.state || 'checked',
-        version
-      };
-    } catch (error) {
-      const formattedError = reportLauncherUpdateFailure(
-        userInitiated ? 'Launcher update check failed.' : 'Launcher auto-update check failed.',
-        error
-      );
-      return {
-        ok: false,
-        reason: 'error',
-        message: formattedError.summary
-      };
-    } finally {
-      launcherUpdateCheckPromise = null;
-    }
-  })();
-
-  return launcherUpdateCheckPromise;
-}
-
-async function downloadLauncherUpdate() {
-  if (!shouldEnableLauncherAutoUpdate()) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  const autoUpdater = loadLauncherAutoUpdater();
-  if (!autoUpdater) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  if (launcherUpdateState.state === 'downloaded') {
-    return { ok: true, status: 'downloaded', version: launcherUpdateState.version || '' };
-  }
-
-  if (launcherUpdateDownloadPromise) {
-    return launcherUpdateDownloadPromise;
-  }
-
-  if (launcherUpdateState.state !== 'update-available') {
-    return { ok: false, reason: 'not-ready', message: 'No launcher update is ready to download yet.' };
-  }
-
-  launcherUpdateDownloadPromise = (async () => {
-    try {
-      const windowsArchFallbackResult = await downloadLauncherWindowsUpdateWithArchFallback(autoUpdater);
-      if (windowsArchFallbackResult) {
-        return windowsArchFallbackResult;
-      }
-
-      await autoUpdater.downloadUpdate();
-      return {
-        ok: true,
-        status: 'downloading',
-        version: launcherUpdateState.version || ''
-      };
-    } catch (error) {
-      const formattedError = reportLauncherUpdateFailure('Launcher update download failed.', error);
-      return {
-        ok: false,
-        reason: 'error',
-        message: formattedError.summary
-      };
-    } finally {
-      launcherUpdateDownloadPromise = null;
-    }
-  })();
-
-  return launcherUpdateDownloadPromise;
-}
-
-async function installLauncherUpdate() {
-  if (!shouldEnableLauncherAutoUpdate()) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  const autoUpdater = loadLauncherAutoUpdater();
-  if (!autoUpdater) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  if (launcherUpdateState.state !== 'downloaded') {
-    return { ok: false, reason: 'not-ready', message: 'No downloaded launcher update is ready to install yet.' };
-  }
-
-  setLauncherUpdateState({
-    state: 'installing',
-    message: 'Updating A0 CLI...',
-    progress: null
-  });
-
-  const logPath = resolveLauncherUpdaterLogPathForCurrentRun();
-  const useSilentWindowsInstall = process.platform === 'win32';
-
-  try {
-    hostGatewaySupervisor.stopAll('cli_update', { preserveSuppression: true });
-    if (hostGatewaySupervisor.pendingStopCount()) {
-      await hostGatewaySupervisor.waitForStopped(8500);
-    }
-    const cli = await ensureA0CliInstalled();
-    await runA0CliUpdate(cli);
-    await appendLauncherUpdaterPersistentLog(logPath, 'A0 CLI update command completed.');
-  } catch (error) {
-    console.warn('[launcher-update] A0 CLI update failed; continuing with the Launcher update.', error);
-    await appendLauncherUpdaterPersistentLog(logPath, 'A0 CLI update command failed.', {
-      message: error && typeof error.message === 'string' ? error.message : String(error || 'Unknown error')
-    });
-  }
-
-  setLauncherUpdateState({
-    state: 'installing',
-    message: 'Restarting to install update...',
-    progress: null
-  });
-
-  try {
-    await writeLauncherUpdaterInstallMarker({
-      fromVersion: app.getVersion(),
-      targetVersion: launcherUpdateState.version || '',
-      userDataPath: app.getPath('userData')
-    });
-    await appendLauncherUpdaterPersistentLog(logPath, 'Updater cleanup marker written.', {
-      fromVersion: app.getVersion(),
-      targetVersion: launcherUpdateState.version || ''
-    });
-  } catch (error) {
-    await appendLauncherUpdaterPersistentLog(logPath, 'Could not persist the updater cleanup marker.', {
-      message: error && typeof error.message === 'string' ? error.message : String(error || 'Unknown error')
-    });
-  }
-
-  await appendLauncherUpdaterPersistentLog(logPath, 'Installing downloaded launcher update with electron-updater.', {
-    installerPath: autoUpdater?.installerPath || '',
-    isForceRunAfter: useSilentWindowsInstall,
-    isSilent: useSilentWindowsInstall,
-    packagePath: autoUpdater?.downloadedUpdateHelper?.packageFile || '',
-    targetVersion: launcherUpdateState.version || ''
-  });
-
-  setImmediate(() => {
-    autoUpdater.quitAndInstall(useSilentWindowsInstall, useSilentWindowsInstall);
-  });
-
-  return { ok: true, status: 'installing', version: launcherUpdateState.version || '' };
-}
-
-async function beginLauncherUpdate() {
-  if (launcherUpdateState.state === 'downloaded') {
-    return installLauncherUpdate();
-  }
-
-  if (launcherUpdateState.state === 'update-available') {
-    return downloadLauncherUpdate();
-  }
-
-  if (launcherUpdateState.state === 'downloading' || launcherUpdateState.state === 'installing') {
-    return { ok: true, status: launcherUpdateState.state, version: launcherUpdateState.version || '' };
-  }
-
-  const checkResult = await checkForLauncherUpdates({ userInitiated: true });
-  if (launcherUpdateState.state === 'update-available') {
-    return downloadLauncherUpdate();
-  }
-  return checkResult;
-}
-
-async function stageLauncherDebugReinstall(payload = {}) {
-  if (!shouldEnableLauncherAutoUpdate()) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  const autoUpdater = loadLauncherAutoUpdater();
-  if (!autoUpdater) {
-    return { ok: false, reason: 'unavailable' };
-  }
-
-  if (!isLauncherNetworkOnline()) {
-    const message = 'Debug reinstall skipped while offline.';
-    setLauncherUpdateState({
-      state: 'offline',
-      message,
-      progress: null,
-      version: ''
-    });
-    return { ok: false, reason: 'offline', message };
-  }
-
-  const requestedVersion = resolveLauncherDebugReinstallRequestVersion(payload);
-  const currentVersion = app.getVersion();
-  const requestedLabel = requestedVersion || currentVersion;
-
-  setLauncherUpdateState({
-    state: 'checking',
-    message: 'Preparing debug reinstall...',
-    progress: null,
-    version: ''
-  });
-
-  try {
-    const publishConfig = await autoUpdater.configOnDisk.value;
-    const stagedRelease = await stageLauncherDebugRelease({
-      requestedVersion,
-      currentVersion,
-      platform: process.platform,
-      arch: process.arch,
-      publishConfig,
-      fetchText: fetchLauncherUpdateMetadataText
-    });
-    const targetVersion = formatLauncherVersion(stagedRelease.info?.version || stagedRelease.requestedVersion);
-    const action =
-      stagedRelease.comparison < 0
-        ? 'downgrade'
-        : stagedRelease.comparison === 0
-          ? 'reinstall'
-          : 'update';
-    const logPath = resolveLauncherUpdaterLogPathForCurrentRun();
-
-    autoUpdater.allowDowngrade = stagedRelease.comparison < 0;
-    autoUpdater.updateInfoAndProvider = {
-      info: stagedRelease.info,
-      provider: stagedRelease.provider
-    };
-
-    await appendLauncherUpdaterPersistentLog(logPath, 'Prepared launcher debug reinstall staging.', {
-      action,
-      currentVersion,
-      metadataFileName: stagedRelease.metadataFileName,
-      metadataUrl: stagedRelease.metadataUrl,
-      requestedVersion: requestedLabel,
-      targetVersion: stagedRelease.info?.version || stagedRelease.requestedVersion,
-      tag: stagedRelease.tag
-    });
-
-    setLauncherUpdateState({
-      state: 'update-available',
-      message: targetVersion ? `Update ${targetVersion} is available.` : 'A launcher update is available.',
-      progress: null,
-      version: targetVersion
-    });
-
-    const downloadResult = await downloadLauncherUpdate();
-    if (!downloadResult?.ok) {
-      return downloadResult;
-    }
-
-    return {
-      ok: true,
-      action,
-      metadataUrl: stagedRelease.metadataUrl,
-      status: launcherUpdateState.state,
-      tag: stagedRelease.tag,
-      version: launcherUpdateState.version || targetVersion
-    };
-  } catch (error) {
-    const formattedError = reportLauncherUpdateFailure(
-      `Launcher debug reinstall preparation failed for ${requestedLabel}.`,
-      error
-    );
-    return {
-      ok: false,
-      reason: 'error',
-      message: formattedError.summary
-    };
-  }
-}
-
-function configureLauncherAutoUpdate() {
-  if (!shouldEnableLauncherAutoUpdate()) {
-    return;
-  }
-
-  const autoUpdater = loadLauncherAutoUpdater();
-  if (!autoUpdater) {
-    return;
-  }
-
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = false;
-  autoUpdater.disableWebInstaller = true;
-  autoUpdater.disableDifferentialDownload = true;
-  autoUpdater.logger = console;
-
-  autoUpdater.on('checking-for-update', () => {
-    setLauncherUpdateState({
-      state: 'checking',
-      message: 'Checking for updates...',
-      progress: null,
-      version: ''
-    });
-  });
-
-  autoUpdater.on('update-available', (info) => {
-    const version = formatLauncherVersion(info?.version);
-    setLauncherUpdateState({
-      state: 'update-available',
-      message: version ? `Update ${version} is available.` : 'A launcher update is available.',
-      progress: null,
-      version
-    });
-    console.log(version ? `Launcher update available: ${version}` : 'Launcher update available.');
-  });
-
-  autoUpdater.on('update-not-available', () => {
-    setLauncherUpdateState({
-      state: 'up-to-date',
-      message: '',
-      progress: null,
-      version: ''
-    });
-  });
-
-  autoUpdater.on('error', (error) => {
-    reportLauncherUpdateFailure('Launcher auto-update failed.', error);
-  });
-
-  autoUpdater.on('download-progress', (progress) => {
-    const percent = Number(progress && progress.percent);
-    if (!Number.isFinite(percent)) {
-      setLauncherUpdateState({
-        state: 'downloading',
-        message: 'Downloading update...',
-        progress: null
-      });
-      return;
-    }
-
-    const boundedPercent = Math.max(0, Math.min(100, Math.round(percent)));
-    setLauncherUpdateState({
-      state: 'downloading',
-      message: `Downloading update ${boundedPercent}%`,
-      progress: boundedPercent / 100
-    });
-  });
-
-  autoUpdater.on('update-downloaded', (info) => {
-    const version = formatLauncherVersion(info?.version);
-    setLauncherUpdateState({
-      state: 'downloaded',
-      message: version ? `Update ${version} is ready to install.` : 'Update ready to install.',
-      progress: null,
-      version
-    });
-  });
-}
-
-async function cleanupStaleLauncherUpdaterArtifacts() {
-  try {
-    const result = await cleanupLauncherUpdaterArtifacts({
-      isPackaged: app.isPackaged,
-      userDataPath: app.getPath('userData')
-    });
-    if (result.cleaned) {
-      console.log('[launcher-update] Cleaned stale updater artifacts.');
-    }
-  } catch (error) {
-    console.warn('[launcher-update] Could not clean stale updater artifacts.', error);
-  }
-}
-
-function shouldHoldStartupForLauncherUpdate() {
-  if (launcherUpdateDismissed || !isLauncherUpdateActionable()) {
-    return false;
-  }
-
-  publishLauncherUpdateState({ readyToContinue: contentInitialized });
-  if (launcherUpdateState.message) {
-    sendStatus(launcherUpdateState.message);
-  } else if (launcherUpdateState.version) {
-    sendStatus(`Launcher ${launcherUpdateState.version} is available.`);
-  } else {
-    sendStatus('A launcher update is available.');
-  }
-  return true;
-}
-
-function resolveContentBundlePath(filePath, contentRootDir = CONTENT_DIR) {
-  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) {
-    throw new Error(`Invalid bundled content path: ${filePath}`);
-  }
-
-  if (path.isAbsolute(filePath) || path.posix.isAbsolute(filePath) || path.win32.isAbsolute(filePath)) {
-    throw new Error(`Unsafe bundled content path: ${filePath}`);
-  }
-
-  const contentRoot = path.resolve(contentRootDir);
-  const fullPath = path.resolve(contentRoot, filePath);
-  if (fullPath === contentRoot || !fullPath.startsWith(contentRoot + path.sep)) {
-    throw new Error(`Unsafe bundled content path: ${filePath}`);
-  }
-
-  return fullPath;
-}
-
-function decodeContentBundleEntry(filePath, entry) {
-  if (typeof entry === 'string') {
-    return { data: entry, options: 'utf8' };
-  }
-
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    throw new Error(`Invalid bundled content entry: ${filePath}`);
-  }
-
-  const { encoding, data } = entry;
-  if (typeof data !== 'string') {
-    throw new Error(`Invalid bundled content data: ${filePath}`);
-  }
-
-  if (encoding === 'utf8') {
-    return { data, options: 'utf8' };
-  }
-
-  if (encoding === 'base64') {
-    return { data: Buffer.from(data, 'base64') };
-  }
-
-  throw new Error(`Unsupported bundled content encoding "${encoding}" for ${filePath}`);
-}
-
-function assertValidContentBundle(contentJson) {
-  if (!contentJson || typeof contentJson !== 'object') {
-    throw new Error('Invalid content bundle');
-  }
-
-  if (!contentJson.files || typeof contentJson.files !== 'object' || Array.isArray(contentJson.files)) {
-    throw new Error('Invalid content bundle files');
-  }
-}
-
-async function removeContentPath(targetPath, options = {}) {
-  const quiet = !!options.quiet;
-  try {
-    await fs.rm(targetPath, CONTENT_REMOVE_OPTIONS);
-    return true;
-  } catch (error) {
-    if (!quiet) {
-      throw error;
-    }
-    console.warn(`[content] Could not remove stale path ${targetPath}:`, error);
-    return false;
-  }
-}
-
-function isRetriableContentFsError(error) {
-  return ['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error?.code);
-}
-
-async function renameContentPath(sourcePath, targetPath, options = {}) {
-  const allowMissing = !!options.allowMissing;
-
-  for (let attempt = 0; attempt <= CONTENT_SWAP_MAX_RETRIES; attempt += 1) {
-    try {
-      await fs.rename(sourcePath, targetPath);
-      return true;
-    } catch (error) {
-      if (allowMissing && error.code === 'ENOENT') {
-        return false;
-      }
-
-      if (error.code === 'ENOENT' || attempt >= CONTENT_SWAP_MAX_RETRIES || !isRetriableContentFsError(error)) {
-        throw error;
-      }
-
-      await wait(CONTENT_SWAP_RETRY_DELAY_MS);
-    }
-  }
-
-  return false;
-}
-
-async function cleanupStaleContentSwapDirs() {
-  let entries = [];
-  try {
-    entries = await fs.readdir(USER_DATA_DIR, { withFileTypes: true });
-  } catch (error) {
-    console.warn('[content] Could not inspect stale content swap directories.', error);
-    return;
-  }
-
-  await Promise.all(entries
-    .filter(entry => entry.isDirectory())
-    .filter(entry => entry.name.startsWith(CONTENT_STAGING_PREFIX) || entry.name.startsWith(CONTENT_BACKUP_PREFIX))
-    .map(entry => removeContentPath(path.join(USER_DATA_DIR, entry.name), { quiet: true })));
-}
-
-function createContentSwapDir(prefix) {
-  return path.join(USER_DATA_DIR, `${prefix}${Date.now()}-${process.pid}`);
-}
-
-async function unpackContentBundle(contentJson, targetDir) {
-  await fs.mkdir(targetDir, { recursive: true });
-
-  for (const [filePath, entry] of Object.entries(contentJson.files)) {
-    const fullPath = resolveContentBundlePath(filePath, targetDir);
-    const dir = path.dirname(fullPath);
-    const { data, options } = decodeContentBundleEntry(filePath, entry);
-
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(fullPath, data, options);
-  }
-}
-
-async function replaceContentDirectory(stagingDir) {
-  const backupDir = createContentSwapDir(CONTENT_BACKUP_PREFIX);
-  const backupCreated = await renameContentPath(CONTENT_DIR, backupDir, { allowMissing: true });
-
-  try {
-    await renameContentPath(stagingDir, CONTENT_DIR);
-  } catch (error) {
-    if (backupCreated) {
-      try {
-        await renameContentPath(backupDir, CONTENT_DIR);
-      } catch (restoreError) {
-        console.error('[content] Could not restore previous content after failed swap.', restoreError);
-      }
-    }
-    throw error;
-  }
-
-  if (backupCreated) {
-    await removeContentPath(backupDir, { quiet: true });
-  }
-}
-
-/**
- * Download and extract content from the release asset
- */
-async function downloadContent(downloadUrl) {
-  sendStatus('Downloading latest content...');
-
-  const response = await net.fetch(downloadUrl, {
-    headers: {
-      'Accept': 'application/octet-stream',
-      'User-Agent': 'A0-Launcher'
-    }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Download failed: ${response.status} ${response.statusText}`);
-  }
-
-  const contentJson = await response.json();
-  assertValidContentBundle(contentJson);
-
-  await cleanupStaleContentSwapDirs();
-
-  const stagingDir = createContentSwapDir(CONTENT_STAGING_PREFIX);
-
-  // Write the full bundle before replacing the live content directory.
-  sendStatus('Extracting content...');
-
-  try {
-    await unpackContentBundle(contentJson, stagingDir);
-    await replaceContentDirectory(stagingDir);
-  } catch (error) {
-    await removeContentPath(stagingDir, { quiet: true });
-    throw error;
-  }
-
-  console.log(`Extracted ${Object.keys(contentJson.files).length} files`);
-}
-
-/**
- * Send status update to renderer
- */
-function sendStatus(message) {
-  console.log('Status:', message);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-status', message);
-  }
-}
-
-/**
- * Send error to renderer
- */
-function sendError(message) {
-  console.error('Error:', message);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-error', message);
-  }
-}
-
-/**
- * Initialize app content - check for updates and download if needed
- */
-async function initializeAppContent() {
-  if (USING_LOCAL_CONTENT) {
-    sendStatus('Using local dev content');
-    return true;
-  }
-
-  sendStatus('Checking for updates...');
-
-  const latestRelease = await fetchLatestRelease();
-
-  if (!latestRelease) {
-    // Offline or API error - try to use existing content
-    const hasContent = await checkExistingContent();
-    if (!hasContent) {
-      sendError('Unable to fetch updates and no local content available. Please check your internet connection.');
-      return false;
-    }
-    sendStatus('Using cached content (offline mode)');
-    return true;
-  }
-
-  const contentAsset = latestRelease.assets?.find(
-    asset => asset.name === CONTENT_ASSET_NAME
-  );
-
-  if (!contentAsset) {
-    console.error(`No ${CONTENT_ASSET_NAME} asset found in release`);
-    const hasContent = await checkExistingContent();
-    if (!hasContent) {
-      sendError('Release does not contain required content bundle.');
-      return false;
-    }
-    return true;
-  }
-
-  const localMeta = await readLocalMeta();
-  const remoteTimestamp = getRemoteContentTimestamp(latestRelease, contentAsset);
-  const localTimestamp = getLocalContentTimestamp(localMeta);
-
-  if (remoteTimestamp > localTimestamp) {
-    const remotePublishedAt = new Date(remoteTimestamp).toISOString();
-    console.log(`Update available: ${latestRelease.tag_name} (${remotePublishedAt})`);
-
-    try {
-      await downloadContent(contentAsset.browser_download_url);
-
-      // Save metadata
-      await writeLocalMeta({
-        version: latestRelease.tag_name,
-        published_at: remotePublishedAt,
-        release_published_at: latestRelease.published_at,
-        asset_updated_at: contentAsset.updated_at,
-        downloaded_at: new Date().toISOString()
-      });
-
-      sendStatus('Update complete!');
-    } catch (error) {
-      console.error('Download failed:', error);
-      const hasContent = await checkExistingContent();
-      if (!hasContent) {
-        sendError(`Download failed: ${error.message}`);
-        return false;
-      }
-      sendStatus('Using cached content (download failed)');
-    }
-  } else {
-    console.log('Content is up to date');
-    sendStatus('Content is up to date');
-  }
-
-  return true;
-}
-
-/**
- * Check if existing content is available
- */
-async function checkExistingContent() {
-  try {
-    const indexPath = USING_LOCAL_CONTENT ? LOCAL_INDEX_FILE : path.join(CONTENT_DIR, 'index.html');
-    if (!indexPath) return false;
-    await fs.access(indexPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Load the app content into the window.
- * Uses the a0app:// custom protocol so that fetch(), URL resolution, and
- * ES module imports inside the content work exactly like a real web server.
- */
-async function loadAppContent() {
-  const indexPath = USING_LOCAL_CONTENT ? LOCAL_INDEX_FILE : path.join(CONTENT_DIR, 'index.html');
-
-  try {
-    await fs.access(indexPath);
-    await ensureAppWindowForContent();
-    mainWindow.loadURL('a0app://content/index.html');
-  } catch {
-    // Fallback: show error in loading page
-    if (USING_LOCAL_CONTENT) {
-      sendError(`Local content not found at ${indexPath}`);
-    } else {
-      sendError('No content available. Please ensure a release exists with content.json.');
-    }
+});
+
+function publishLauncherUpdate(status) {
+  launcherUpdate = { ...status, readyToContinue: !!content };
+  native.post('startup.update', launcherUpdate);
+  if (showingApp) {
+    native.publish('launcher-update-status', launcherUpdate);
+    if (status.state === 'update-available') native.publish('launcher-update-available', launcherUpdate);
   }
 }
 
 async function continueToAppContent() {
-  if (mainWindowMode === 'splash') {
-    const remainingEntryMs = SPLASH_ENTRY_ANIMATION_MS - Math.max(0, Date.now() - mainWindowCreatedAt);
-    if (remainingEntryMs > 0) await wait(remainingEntryMs);
-  }
-  await loadAppContent();
-  void a0TagController?.sync?.().catch?.(() => {});
-  scheduleRuntimeSetupResume();
-  scheduleComputerUseSetupResume();
-}
-
-/**
- * Create the main browser window
- */
-function attachWindowDiagnostics(windowRef) {
-  windowRef.webContents.on('did-fail-load', (_e, code, desc, url) => {
-    console.log(`[did-fail-load] code=${code} desc=${desc} url=${url}`);
-  });
-  windowRef.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) console.log(`[renderer-error] ${message}`);
-  });
-}
-
-function createWindow(mode = 'splash') {
-  const iconPath = path.join(__dirname, 'assets',
-    process.platform === 'win32' ? 'icon.ico' : 'icon.png'
-  );
-  const isSplash = mode === 'splash';
-
-  const windowRef = new BrowserWindow({
-    width: isSplash ? 360 : 1280,
-    height: isSplash ? 300 : 800,
-    minWidth: isSplash ? 360 : 800,
-    minHeight: isSplash ? 300 : 600,
-    title: 'Agent Zero Launcher',
-    icon: iconPath,
-    show: false,
-    frame: !isSplash,
-    transparent: isSplash,
-    resizable: !isSplash,
-    maximizable: !isSplash,
-    fullscreenable: !isSplash,
-    hasShadow: !isSplash,
-    backgroundColor: isSplash ? '#00000000' : '#131313',
-    skipTaskbar: isSplash,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  });
-  mainWindow = windowRef;
-  mainWindowMode = mode;
-  mainWindowCreatedAt = Date.now();
-  attachWindowDiagnostics(windowRef);
-  if (!isSplash) {
-    for (const event of ['resize', 'focus', 'restore']) windowRef.on(event, applyActiveInstanceTabBounds);
-  }
-
-  const loadPromise = isSplash
-    ? windowRef.loadFile(path.join(__dirname, 'loading.html')).catch((error) => {
-        console.error('[startup] Could not load the splash window.', error);
-      })
-    : Promise.resolve();
-
-  windowRef.once('ready-to-show', () => {
-    if (!windowRef.isDestroyed()) windowRef.show();
-  });
-
-  windowRef.on('closed', () => {
-    if (mainWindow === windowRef) {
-      if (!isSplash) {
-        cleanupInstanceTabs();
-        a0TagController?.dispose?.();
-      }
-      mainWindow = null;
-      mainWindowMode = '';
-    }
-  });
-  return loadPromise;
-}
-
-async function playSplashExitAnimation(splashWindow) {
-  if (!splashWindow || splashWindow.isDestroyed()) return;
+  if (!content || showingApp) return { ok: false };
+  showingApp = true;
   try {
-    splashWindow.webContents.send('launcher-opening-app');
-  } catch {
-    return;
-  }
-  await wait(SPLASH_EXIT_ANIMATION_MS);
-}
-
-async function ensureAppWindowForContent() {
-  if (mainWindowMode !== 'splash') return;
-
-  const splashWindow = mainWindow;
-  await playSplashExitAnimation(splashWindow);
-  createWindow('app');
-
-  if (splashWindow && !splashWindow.isDestroyed()) {
-    splashWindow.close();
-  }
-}
-
-// IPC Handlers
-ipcMain.handle('get-app-version', () => app.getVersion());
-
-ipcMain.handle('get-content-version', async () => {
-  if (USING_LOCAL_CONTENT) return 'dev-local';
-
-  try {
-    const meta = await readLocalMeta();
-    return meta?.version || 'unknown';
-  } catch {
-    return 'unknown';
-  }
-});
-
-ipcMain.handle('get-shell-icon-data-url', () => {
-  try {
-    const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-    const image = nativeImage.createFromPath(iconPath);
-    if (!image || image.isEmpty()) return '';
-    return image.resize({ width: 32, height: 32 }).toDataURL();
-  } catch {
-    return '';
-  }
-});
-
-ipcMain.handle('check-launcher-update', () => checkForLauncherUpdates({ userInitiated: true }));
-ipcMain.handle('begin-launcher-update', () => beginLauncherUpdate());
-ipcMain.handle('download-launcher-update', () => downloadLauncherUpdate());
-ipcMain.handle('install-launcher-update', () => installLauncherUpdate());
-ipcMain.handle('launcher-debug-reinstall', (_event, payload) => stageLauncherDebugReinstall(payload));
-
-ipcMain.handle('continue-after-launcher-update', async () => {
-  try {
-    launcherUpdateDismissed = true;
-    const hasContent = await checkExistingContent();
-    if (!hasContent) {
-      return { ok: false, reason: 'no-content', message: 'No launcher content is available yet.' };
-    }
-    await continueToAppContent();
-    return { ok: true };
+    await native.request('startup.open', { root: content.root });
   } catch (error) {
-    return {
-      ok: false,
-      reason: 'error',
-      message: error && typeof error.message === 'string' ? error.message : 'Could not continue.'
-    };
+    showingApp = false;
+    native.post('startup.error', { message: 'Cannot load the Launcher interface.' });
+    throw error;
   }
-});
+  if (!SMOKE) {
+    void a0TagController?.sync?.().catch(() => {});
+    scheduleRuntimeSetupResume();
+    scheduleComputerUseSetupResume();
+  }
+  return { ok: true };
+}
+
+native.handle('get-app-version', () => APP_VERSION);
+native.handle('get-content-version', () => content?.version || 'unknown');
+native.handle('get-shell-icon-data-url', async () =>
+  'data:image/png;base64,' + (await fs.readFile(path.join(__dirname, 'assets', 'icon.png'))).toString('base64'));
+native.handle('check-launcher-update', () => updater.check({ userInitiated: true }));
+native.handle('begin-launcher-update', () => launcherUpdate.state === 'downloaded' ? updater.install() : updater.download());
+native.handle('download-launcher-update', () => updater.download());
+native.handle('install-launcher-update', () => updater.install());
+native.handle('launcher-debug-reinstall', (_, payload) => updater.debugReinstall(payload?.version));
+native.handle('continue-after-launcher-update', continueToAppContent);
+
+function choose(owner, options, save = false) {
+  return native.request('dialog', { ...options, owner, save });
+}
+
+function openExternal(url) {
+  return native.request('openExternal', { url });
+}
 
 function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -1546,16 +314,8 @@ async function openPublicResourceLink(id) {
     error.code = 'INVALID_RESOURCE_LINK';
     throw error;
   }
-  await shell.openExternal(url);
+  await openExternal(url);
   return { opened: true };
-}
-
-function tagLauncherWebContents(webContents) {
-  if (!webContents || typeof webContents.getUserAgent !== 'function' || typeof webContents.setUserAgent !== 'function') {
-    return;
-  }
-  const current = String(webContents.getUserAgent() || '').trim();
-  webContents.setUserAgent(launcherUserAgent(current, app.getVersion()));
 }
 
 function hostAccessIdentity(tab) {
@@ -1647,7 +407,7 @@ function a0TagTabForInstanceKey(instanceKey) {
   const key = String(instanceKey || '').trim();
   if (!key) return null;
   for (const tab of instanceTabs.values()) {
-    if (hostGatewayLeaseKey(tab) === key && tab?.view?.webContents && !tab.view.webContents.isDestroyed?.()) {
+    if (hostGatewayLeaseKey(tab) === key && tab?.browser && !tab.browser.isDestroyed?.()) {
       return tab;
     }
   }
@@ -1681,7 +441,7 @@ async function requestA0TagGateway(instanceKey, payload, options = {}) {
   });
 }
 
-async function transcribeA0TagMicrophone(instanceKey) {
+async function transcribeA0TagMicrophone(instanceKey, signal) {
   const initial = resolveA0TagLease(instanceKey);
   if (!initial.ready) {
     const error = new Error(initial.message);
@@ -1691,12 +451,16 @@ async function transcribeA0TagMicrophone(instanceKey) {
   if (process.platform === 'darwin') {
     const permission = await ensureMacMicrophonePermission(systemPreferences, { prompt: true });
     if (!permission.granted) {
-      const error = new Error(macMicrophonePermissionMessage({ isPackaged: app.isPackaged }));
+      const error = new Error(macMicrophonePermissionMessage({ isPackaged: PACKAGED }));
       error.code = 'A0_TAG_MICROPHONE_PERMISSION_REQUIRED';
       throw error;
     }
   }
-  const result = await runA0TagMicrophone(initial.tab.view.webContents);
+  if (signal?.aborted) return { cancelled: true };
+  if (resolveA0TagLease(instanceKey).leaseToken !== initial.leaseToken) {
+    throw new Error('The selected Instance lease changed before recording.');
+  }
+  const result = await runA0TagMicrophone(initial.tab.browser);
   const current = resolveA0TagLease(instanceKey);
   if (!current.ready || current.leaseToken !== initial.leaseToken) {
     const error = new Error('The selected Instance lease changed before the transcript was ready.');
@@ -1713,7 +477,7 @@ async function a0TagMicrophoneStatus(instanceKey) {
     error.code = initial.code;
     throw error;
   }
-  const result = await getA0TagMicrophoneStatus(initial.tab.view.webContents);
+  const result = await getA0TagMicrophoneStatus(initial.tab.browser);
   const current = resolveA0TagLease(instanceKey);
   if (!current.ready || current.leaseToken !== initial.leaseToken) {
     const error = new Error('The selected Instance lease changed while checking Whisper STT.');
@@ -1725,13 +489,12 @@ async function a0TagMicrophoneStatus(instanceKey) {
 
 async function cancelA0TagInstanceMicrophone(instanceKey) {
   const tab = a0TagTabForInstanceKey(instanceKey);
-  return tab ? await cancelA0TagMicrophone(tab.view.webContents) : false;
+  return tab ? await cancelA0TagMicrophone(tab.browser) : false;
 }
 
 async function selectA0TagAttachments(kind, parentWindow) {
-  if (!parentWindow || parentWindow.isDestroyed?.()) return [];
   const folder = kind === 'folder';
-  const result = await dialog.showOpenDialog(parentWindow, {
+  const result = await choose(parentWindow?.id || parentWindow, {
     title: folder ? 'Attach folder to Agent Zero' : 'Attach files to Agent Zero',
     buttonLabel: folder ? 'Attach folder' : 'Attach',
     properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections']
@@ -1739,22 +502,11 @@ async function selectA0TagAttachments(kind, parentWindow) {
   return result.canceled ? [] : result.filePaths;
 }
 
-function a0CliSupportsTag(cli) {
-  const binary = existingFilePath(cli);
-  if (!binary) return false;
-  try {
-    const result = childProcess.spawnSync(binary, ['headless', '--help'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      env: { ...process.env, TERM: 'dumb', NO_COLOR: '1' },
-      windowsHide: true
-    });
-    const help = `${result.stdout || ''}\n${result.stderr || ''}`;
-    return result.status === 0 && ['--launcher-tag', '--agent-profile', '--attachment-ref']
-      .every((flag) => help.includes(flag));
-  } catch {
-    return false;
-  }
+async function a0CliSupportsTag(cli) {
+  const { status, stdout, stderr } = await probeA0Cli(cli, ['headless', '--help']);
+  const help = `${stdout}\n${stderr}`;
+  return status === 0 && ['--launcher-tag', '--agent-profile', '--attachment-ref']
+    .every((flag) => help.includes(flag));
 }
 
 async function resolveA0TagLaunch(instanceKey) {
@@ -1764,8 +516,8 @@ async function resolveA0TagLaunch(instanceKey) {
     error.code = initial.code;
     throw error;
   }
-  const cli = findA0CliBinary({ requireGateway: true });
-  if (!a0CliSupportsTag(cli)) {
+  const cli = await findA0CliBinary({ requireGateway: true });
+  if (!await a0CliSupportsTag(cli)) {
     const error = new Error('Update A0 CLI to use A0 Tag.');
     error.code = 'CLI_UPDATE_REQUIRED';
     throw error;
@@ -1795,26 +547,14 @@ async function resolveA0TagLaunch(instanceKey) {
 
 function publishA0TagRuntime(runtime) {
   a0TagRuntime = runtime && typeof runtime === 'object' ? runtime : a0TagRuntime;
-  if (!contentInitialized || mainWindowMode !== 'app') return;
+  if (!showingApp) return;
   void dockerManager.getDockerManagerState().then((state) => {
     sendDockerManagerEvent('docker-manager:state', sanitizeDockerManagerState(state));
   }).catch(() => {});
 }
 
-function a0CliSupportsGateway(cli) {
-  const binary = existingFilePath(cli);
-  if (!binary) return false;
-  try {
-    const result = childProcess.spawnSync(binary, ['gateway', '--help'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      env: { ...process.env, TERM: 'dumb', NO_COLOR: '1' },
-      windowsHide: true
-    });
-    return gatewayHelpSupportsLauncher(result);
-  } catch {
-    return false;
-  }
+async function a0CliSupportsGateway(cli) {
+  return gatewayHelpSupportsLauncher(await probeA0Cli(cli, ['gateway', '--help']));
 }
 
 async function coreSupportsLauncherGateway(host) {
@@ -1828,9 +568,9 @@ async function coreSupportsLauncherGateway(host) {
   const timer = setTimeout(() => controller.abort(), 5000);
   timer.unref?.();
   try {
-    const response = await net.fetch(endpoint, {
+    const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { accept: 'application/json', 'user-agent': `A0-Launcher/${app.getVersion()}` },
+      headers: { accept: 'application/json', 'user-agent': `A0-Launcher/${APP_VERSION}` },
       signal: controller.signal
     });
     if (!response.ok) return false;
@@ -1887,9 +627,54 @@ async function persistGatewayConfigForTab(leaseKey, gateway) {
   }
 }
 
+function liveGatewayTab(tab) {
+  return !!tab && !closing && instanceTabs.get(tab.id) === tab && !tab.browser?.isDestroyed?.();
+}
+
+async function pauseHostGatewaysForCli({ retryMissing = false } = {}) {
+  if (pausedGatewayTabs) throw new Error('CLI maintenance is already in progress.');
+  const paused = new Set();
+  pausedGatewayTabs = paused;
+  function resume() {
+    if (pausedGatewayTabs !== paused) return;
+    pausedGatewayTabs = null;
+    for (const tab of paused) {
+      if (liveGatewayTab(tab) && !hostGatewaySupervisor.isSuppressed(hostGatewayLeaseKey(tab))) {
+        void restartHostGatewayForTab(tab);
+      }
+    }
+  }
+  try {
+    for (const tab of instanceTabs.values()) {
+      const status = hostGatewaySupervisor.statusFor(hostGatewayLeaseKey(tab));
+      if (status.suppressed || !liveGatewayTab(tab)) continue;
+      const starting = tab.a0TagLeaseVersion && tab.hostAccess?.state === 'connecting';
+      const running = (status.connected || status.state === 'connecting') && !status.retryable;
+      if (!starting && !running && !(retryMissing && tab.hostAccess?.code === 'CLI_UPDATE_REQUIRED')) continue;
+      paused.add(tab);
+      tab.a0TagLeaseVersion = (Number(tab.a0TagLeaseVersion) || 0) + 1;
+      setTabHostAccess(tab, hostAccessStatus('connecting', { message: 'Updating A0 CLI…' }));
+    }
+    hostGatewaySupervisor.stopAll('cli_update', { preserveSuppression: true });
+    await hostGatewaySupervisor.waitForStopped(8500);
+    return resume;
+  } catch (error) {
+    resume();
+    throw error;
+  }
+}
+
 async function startHostGatewayForTab(tab, { force = false } = {}) {
-  if (!tab || !instanceTabs.has(tab.id)) return null;
-  tab.a0TagLeaseVersion = (Number(tab.a0TagLeaseVersion) || 0) + 1;
+  if (!liveGatewayTab(tab)) return null;
+  const version = (Number(tab.a0TagLeaseVersion) || 0) + 1;
+  tab.a0TagLeaseVersion = version;
+  if (pausedGatewayTabs) {
+    pausedGatewayTabs.add(tab);
+    return null;
+  }
+  // A newer launch owns the same tab after settings change. The earlier
+  // launch may still be waiting on the old workspace, CLI or credentials.
+  const current = () => liveGatewayTab(tab) && tab.a0TagLeaseVersion === version && !pausedGatewayTabs;
   const identity = hostAccessIdentity(tab);
   if (!identity) {
     setTabHostAccess(tab, hostAccessStatus('error', {
@@ -1899,7 +684,18 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
     return null;
   }
 
-  const settings = await dockerManager.getHostAccessSettings();
+  let settings;
+  try {
+    settings = await dockerManager.getHostAccessSettings();
+  } catch {
+    if (current()) setTabHostAccess(tab, hostAccessStatus('error', {
+      code: 'HOST_SETTINGS_UNAVAILABLE',
+      message: 'Unable to read Host access settings.',
+      retryable: true
+    }));
+    return null;
+  }
+  if (!current()) return null;
   const config = resolveInstanceHostAccess(settings, identity, tab.hostAccessConfig);
   tab.hostAccessConfig = config;
   tab.computerUseSetupStarted = false;
@@ -1916,6 +712,7 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
   try {
     workspace = await resolveTabHostWorkspace(tab, config);
   } catch (error) {
+    if (!current()) return null;
     setTabHostAccess(tab, hostAccessStatus('error', {
       code: error?.code || 'WORKSPACE_LOOKUP_FAILED',
       message: error?.message || 'Unable to resolve the host workspace.',
@@ -1923,6 +720,7 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
     }), config);
     return null;
   }
+  if (!current()) return null;
   if (!workspace.path) {
     setTabHostAccess(tab, hostAccessStatus('needs_action', {
       code: 'HOST_FOLDER_REQUIRED',
@@ -1936,13 +734,10 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
   } catch {
     // The capability check below reports the actionable Host access state.
   }
+  if (!current()) return null;
 
-  let cli;
-  try {
-    cli = findA0CliBinary({ requireGateway: true });
-  } catch {
-    cli = '';
-  }
+  const cli = await findCompatibleA0CliBinary();
+  if (!current()) return null;
   if (!cli) {
     setTabHostAccess(tab, hostAccessStatus('needs_action', {
       code: 'CLI_UPDATE_REQUIRED',
@@ -1953,7 +748,9 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
 
   const host = gatewayHostForTab(tab);
   try {
-    if (!host || !await coreSupportsLauncherGateway(host)) {
+    const supported = host && await coreSupportsLauncherGateway(host);
+    if (!current()) return null;
+    if (!supported) {
       setTabHostAccess(tab, hostAccessStatus('needs_action', {
         code: 'CORE_UPDATE_REQUIRED',
         message: 'Update this Agent Zero Instance to use Host access.'
@@ -1961,6 +758,7 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
       return null;
     }
   } catch (error) {
+    if (!current()) return null;
     setTabHostAccess(tab, hostAccessStatus('error', {
       code: 'CORE_UNREACHABLE',
       message: error?.message || 'Unable to check Agent Zero gateway support.',
@@ -1969,18 +767,18 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
     return null;
   }
 
-  if (!instanceTabs.has(tab.id)) return null;
   let credentials;
   try {
     credentials = await instanceCredentialsForCliTarget(tab);
   } catch (error) {
+    if (!current()) return null;
     setTabHostAccess(tab, hostAccessStatus('needs_action', {
       code: error?.code || 'CREDENTIALS_UNREADABLE',
       message: error?.message || 'Saved Instance credentials could not be read.'
     }), config);
     return null;
   }
-  if (!instanceTabs.has(tab.id)) return null;
+  if (!current() || hostGatewaySupervisor.isSuppressed(hostGatewayLeaseKey(tab))) return null;
   const launch = {
     cli,
     host,
@@ -2001,10 +799,12 @@ async function startHostGatewayForTab(tab, { force = false } = {}) {
 }
 
 async function restartHostGatewayForTab(tab) {
-  if (!tab || !instanceTabs.has(tab.id)) return null;
+  if (!liveGatewayTab(tab)) return null;
   const leaseKey = hostGatewayLeaseKey(tab);
   if (hostGatewaySupervisor.isSuppressed(leaseKey)) {
+    const version = tab.a0TagLeaseVersion;
     const settings = await dockerManager.getHostAccessSettings();
+    if (!liveGatewayTab(tab) || tab.a0TagLeaseVersion !== version || !hostGatewaySupervisor.isSuppressed(leaseKey)) return null;
     const identity = hostAccessIdentity(tab);
     const config = identity
       ? resolveInstanceHostAccess(settings, identity, tab.hostAccessConfig)
@@ -2061,7 +861,7 @@ async function prepareLauncherMacAccessibility(tab, { prompt = false } = {}) {
       setComputerUseSetupStatus(tab, {
         state: 'accessibility_required',
         accessibility: 'required',
-        message: macAccessibilityPermissionMessage({ isPackaged: app.isPackaged })
+        message: macAccessibilityPermissionMessage({ isPackaged: PACKAGED })
       });
     }
   });
@@ -2141,6 +941,7 @@ function disconnectHostGatewayForTab(tab) {
   if (!tab || !instanceTabs.has(tab.id)) return null;
   const leaseKey = hostGatewayLeaseKey(tab);
   if (!hostGatewaySupervisor.disconnect(leaseKey)) return null;
+  tab.a0TagLeaseVersion = (Number(tab.a0TagLeaseVersion) || 0) + 1;
   return hostGatewaySupervisor.statusFor(leaseKey);
 }
 
@@ -2155,262 +956,6 @@ async function reconnectHostGatewayForTab(tab) {
   return await startHostGatewayForTab(tab, { force: true });
 }
 
-function applyDetachedInstanceBounds(tab) {
-  const detachedWindow = tab?.detachedWindow;
-  if (!detachedWindow || detachedWindow.isDestroyed() || !tab?.view) return;
-  try {
-    tab.view.setBounds(detachedInstanceContentBounds(
-      detachedWindow.getContentBounds(),
-      tab.detachedContentVisible !== false && !(tab.loading && !tab.canReload)
-    ));
-    tab.view.webContents.invalidate();
-  } catch {
-    // The window or view may be closing.
-  }
-}
-
-async function openDetachedInstanceWindow(tab) {
-  const iconPath = path.join(__dirname, 'assets',
-    process.platform === 'win32' ? 'icon.ico' : 'icon.png'
-  );
-  const detachedWindow = new BrowserWindow({
-    width: 1280,
-    height: 900,
-    minWidth: 640,
-    minHeight: 480,
-    title: tab.title,
-    icon: iconPath,
-    show: false,
-    backgroundColor: '#131313',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  });
-  attachWindowDiagnostics(detachedWindow);
-  detachedWindow.webContents.on('page-title-updated', (event) => event.preventDefault());
-  for (const event of ['resize', 'focus', 'restore']) {
-    detachedWindow.on(event, () => applyDetachedInstanceBounds(tab));
-  }
-  await detachedWindow.loadURL(
-    `a0app://content/components/docker-manager/instance-tabs/detached.html?tabId=${encodeURIComponent(tab.id)}`
-  );
-  detachedWindow.setTitle(tab.title);
-  return detachedWindow;
-}
-
-const INSTANCE_CONTEXT_MENU_ITEMS = Object.freeze({
-  undo: { label: 'Undo', method: 'undo' },
-  redo: { label: 'Redo', method: 'redo' },
-  cut: { label: 'Cut', method: 'cut' },
-  copy: { label: 'Copy', method: 'copy' },
-  paste: { label: 'Paste', method: 'paste' },
-  delete: { label: 'Delete', method: 'delete' },
-  selectAll: { label: 'Select All', method: 'selectAll' }
-});
-
-function attachInstanceContextMenu(webContents) {
-  if (!webContents || typeof webContents.on !== 'function') return;
-
-  webContents.on('context-menu', (_event, params) => {
-    const template = instanceContextMenuActions(params).map((action) => {
-      if (action === 'separator') return { type: 'separator' };
-      const item = INSTANCE_CONTEXT_MENU_ITEMS[action];
-      return {
-        label: item.label,
-        click: () => {
-          if (!webContents.isDestroyed?.() && typeof webContents[item.method] === 'function') {
-            webContents[item.method]();
-          }
-        }
-      };
-    });
-
-    if (template.length) {
-      const ownerWindow = BrowserWindow.fromWebContents(webContents);
-      const window = ownerWindow && !ownerWindow.isDestroyed()
-        ? ownerWindow
-        : mainWindow && !mainWindow.isDestroyed()
-          ? mainWindow
-          : undefined;
-      Menu.buildFromTemplate(template).popup({ window });
-    }
-  });
-}
-
-function instanceTabForWebRequest(details) {
-  if (details?.webContents) {
-    const tab = findInstanceTabByWebContents(instanceTabs, details.webContents);
-    if (tab) return tab;
-  }
-
-  const webContentsId = Number(details?.webContentsId);
-  if (!Number.isInteger(webContentsId)) return null;
-  for (const tab of instanceTabs.values()) {
-    if (tab?.view?.webContents?.id === webContentsId || tab?.detachedWindow?.webContents?.id === webContentsId) {
-      return tab;
-    }
-  }
-  return null;
-}
-
-function showCredentialSavePrompt(owner) {
-  const width = 496;
-  const height = 226;
-  const ownerBounds = owner.getBounds();
-  const promptWindow = new BrowserWindow({
-    width,
-    height,
-    x: Math.round(ownerBounds.x + (ownerBounds.width - width) / 2),
-    y: Math.round(ownerBounds.y + (ownerBounds.height - height) / 2),
-    parent: owner,
-    modal: true,
-    title: 'Save credentials',
-    icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    show: false,
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    hasShadow: true,
-    skipTaskbar: true,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  });
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (save) => {
-      if (settled) return;
-      settled = true;
-      if (!promptWindow.isDestroyed()) promptWindow.close();
-      resolve(save);
-    };
-
-    promptWindow.setMenuBarVisibility(false);
-    promptWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    promptWindow.webContents.on('will-navigate', (event, url) => {
-      event.preventDefault();
-      const decision = credentialSavePromptDecision(url);
-      if (decision !== null) finish(decision);
-    });
-    promptWindow.webContents.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape') {
-        event.preventDefault();
-        finish(false);
-      }
-    });
-    promptWindow.webContents.on('render-process-gone', () => finish(false));
-    promptWindow.once('ready-to-show', () => {
-      if (owner.isDestroyed()) finish(false);
-      else promptWindow.show();
-    });
-    promptWindow.on('closed', () => {
-      if (settled) return;
-      settled = true;
-      resolve(false);
-    });
-    promptWindow.loadFile(path.join(__dirname, 'credential_prompt.html')).catch(() => finish(false));
-  });
-}
-
-async function offerToSaveInstanceCredentials(tabId, credentials, requestWebContents) {
-  const tab = instanceTabs.get(tabId);
-  if (!tab || tab.credentialSavePrompted) return;
-  tab.credentialSavePrompted = true;
-
-  try {
-    const saved = tab.kind === 'remote'
-      ? await dockerManager.getRemoteInstanceCredentials(tab.instanceId)
-      : await dockerManager.getLocalInstanceCredentials(tab.containerId);
-    if (saved) return;
-  } catch {
-    return;
-  }
-
-  const requestOwner = requestWebContents && !requestWebContents.isDestroyed?.()
-    ? BrowserWindow.fromWebContents(requestWebContents)
-    : null;
-  const owner = requestOwner ||
-    (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
-  if (!owner) return;
-
-  let shouldSave;
-  try {
-    shouldSave = await showCredentialSavePrompt(owner);
-  } catch {
-    return;
-  }
-  if (!shouldSave || !instanceTabs.has(tabId)) return;
-
-  try {
-    if (tab.kind === 'remote') {
-      await dockerManager.setRemoteInstanceCredentials(tab.instanceId, credentials);
-    } else {
-      await dockerManager.setLocalInstanceCredentials(tab.containerId, credentials);
-    }
-  } catch (error) {
-    const errorOptions = {
-      type: 'error',
-      title: 'Save credentials',
-      message: 'Credentials could not be saved.',
-      detail: error?.message || 'Secure credential storage is not available.',
-      buttons: ['OK']
-    };
-    try {
-      if (owner && !owner.isDestroyed()) await dialog.showMessageBox(owner, errorOptions);
-      else await dialog.showMessageBox(errorOptions);
-    } catch {
-      // The owning window may be closing.
-    }
-  }
-}
-
-function observeInstanceLoginRequests(webContents) {
-  const session = webContents?.session;
-  if (!session?.webRequest || observedInstanceLoginSessions.has(session)) return;
-  observedInstanceLoginSessions.add(session);
-
-  const pending = new Map();
-  const filter = { urls: ['http://*/login*', 'https://*/login*'] };
-  session.webRequest.onBeforeRequest(filter, (details, callback) => {
-    try {
-      const tab = instanceTabForWebRequest(details);
-      const credentials = loginCredentialsFromRequest(tab, details);
-      if (tab && credentials && !tab.credentialSavePrompted) {
-        pending.set(details.id, {
-          tabId: tab.id,
-          credentials,
-          webContents: details.webContents || tab.view?.webContents
-        });
-      }
-    } catch {
-      // Never interrupt the user's login if credential detection fails.
-    } finally {
-      callback({});
-    }
-  });
-  session.webRequest.onBeforeRedirect(filter, (details) => {
-    const login = pending.get(details.id);
-    pending.delete(details.id);
-    if (!login) return;
-    const tab = instanceTabs.get(login.tabId);
-    if (instanceLoginRedirectSucceeded(tab, details)) {
-      void offerToSaveInstanceCredentials(login.tabId, login.credentials, login.webContents);
-    }
-  });
-  session.webRequest.onCompleted(filter, (details) => pending.delete(details.id));
-  session.webRequest.onErrorOccurred(filter, (details) => pending.delete(details.id));
-}
-
 function getInstanceTabsSnapshot() {
   return makeTabsSnapshot(instanceTabs, activeInstanceTabId);
 }
@@ -2419,8 +964,7 @@ function sendInstanceTabsEvent() {
   const snapshot = getInstanceTabsSnapshot();
   sendDockerManagerEvent('docker-manager:instanceTabs', snapshot);
   for (const tab of instanceTabs.values()) {
-    const wc = tab.detachedWindow?.webContents;
-    if (wc && !wc.isDestroyed()) wc.send('docker-manager:instanceTabs', snapshot);
+    if (tab.detached) native.publish('docker-manager:instanceTabs', snapshot, tab.id);
   }
   void a0TagController?.refresh?.().catch?.(() => {});
 }
@@ -2449,14 +993,6 @@ function nextInstanceTabId() {
   return `instance-tab-${instanceTabSeq}`;
 }
 
-function createInstanceWebPreferences() {
-  return {
-    contextIsolation: true,
-    nodeIntegration: false,
-    sandbox: true
-  };
-}
-
 function sanitizeInstanceTabBounds(body) {
   const source = isPlainObject(body?.bounds) ? body.bounds : body;
   if (!isPlainObject(source)) return null;
@@ -2477,61 +1013,22 @@ function sanitizeInstanceTabBounds(body) {
   return { x, y, width, height };
 }
 
-function hideInstanceTabView(tab) {
-  try {
-    tab?.view?.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-  } catch {
-    // ignore
-  }
-}
 
 function applyActiveInstanceTabBounds() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  for (const tab of instanceTabs.values()) {
-    if (tab.detached) continue;
-    if (tab.id !== activeInstanceTabId || !instanceTabBounds || (tab.loading && !tab.canReload)) {
-      hideInstanceTabView(tab);
-      continue;
-    }
-    try {
-      tab.view.setBounds(embeddedInstanceContentBounds(
-        mainWindow.getContentBounds(),
-        instanceTabBounds,
-        mainWindow.webContents.getZoomFactor()
-      ));
-      // Repaint the existing page when its native surface returns from occlusion.
-      tab.view.webContents.invalidate();
-    } catch {
-      hideInstanceTabView(tab);
-    }
-  }
+  const tab = instanceTabs.get(activeInstanceTabId);
+  const bounds = tab && !tab.detached && !(tab.loading && !tab.canReload) ? instanceTabBounds : null;
+  native.post('instance.layout', { id: tab?.id || '', bounds });
+}
+
+function applyDetachedInstanceBounds(tab) {
+  if (tab.detached) native.post('instance.visibility', {
+    id: tab.id, visible: tab.detachedContentVisible !== false && !(tab.loading && !tab.canReload)
+  });
 }
 
 function destroyInstanceTab(tab, reason = 'destroyed') {
-  if (!tab) return;
   hostGatewaySupervisor.stop(hostGatewayLeaseKey(tab), reason);
-  const detachedWindow = tab.detachedWindow;
-  tab.detachedWindow = null;
-  try {
-    if (detachedWindow && !detachedWindow.isDestroyed()) detachedWindow.close();
-  } catch {
-    // ignore
-  }
-
-  try {
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.contentView && typeof mainWindow.contentView.removeChildView === 'function') {
-      mainWindow.contentView.removeChildView(tab.view);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    const wc = tab.view?.webContents;
-    if (wc && !wc.isDestroyed()) wc.close();
-  } catch {
-    // ignore
-  }
+  tab.browser.close();
 }
 
 function cleanupInstanceTabs() {
@@ -2550,17 +1047,12 @@ function firstEmbeddedInstanceTabId() {
   return '';
 }
 
-function isNavigationAllowedForTab(tab, url) {
-  if (!tab || typeof url !== 'string') return false;
-  return isAllowedInstanceTabNavigationUrl(tab, url);
-}
-
 async function openExternalIfSafe(url) {
   const normalized = normalizeHttpUrl(url);
   if (!normalized || !isAllowedRemoteInstanceUrl(normalized) || isAllowedLocalInstanceUrl(normalized)) {
     return { opened: false };
   }
-  await shell.openExternal(normalized);
+  await openExternal(normalized);
   return { opened: true };
 }
 
@@ -2587,7 +1079,7 @@ async function resolveInstanceUiTarget(body) {
       : typeof request.id === 'string'
         ? request.id.trim()
         : '';
-    const remote = await dockerManager.getRemoteInstance(instanceId);
+    const remote = SMOKE ? smokeState().remoteInstances.find(r => r.id === instanceId) : await dockerManager.getRemoteInstance(instanceId);
     const url = normalizeHttpUrl(remote?.url);
     if (!url || !isAllowedRemoteInstanceUrl(url)) {
       throw createTabTargetError('INVALID_REMOTE_INSTANCE', 'Invalid remote instance');
@@ -2697,133 +1189,75 @@ function getInstanceTabIdFromRequest(body) {
   return '';
 }
 
-function attachInstanceTabEvents(tab) {
-  const wc = tab.view.webContents;
-  observeInstanceLoginRequests(wc);
-  attachInstanceContextMenu(wc);
 
-  const update = () => {
-    if (instanceTabs.has(tab.id)) sendInstanceTabsEvent();
-  };
-
-  let faviconRequest = 0;
-  wc.on('did-start-navigation', (event) => {
-    if (!event.isMainFrame || event.isSameDocument) return;
-    faviconRequest += 1;
-    tab.favicon = '';
-  });
-  wc.on('page-favicon-updated', async (_event, favicons) => {
-    const request = ++faviconRequest;
-    const favicon = await loadInstanceFavicon(favicons[0], wc.getURL(), wc.session.fetch.bind(wc.session));
-    if (request !== faviconRequest || wc.isDestroyed() || !instanceTabs.has(tab.id)) return;
-    if (tab.favicon === favicon) return;
-    tab.favicon = favicon;
-    update();
-  });
-
-  const blockNavigation = (event, url) => {
-    if (isNavigationAllowedForTab(tab, url)) return;
-    if (event && typeof event.preventDefault === 'function') event.preventDefault();
-    void openExternalIfSafe(url);
-  };
-
-  const handleNavigation = (url) => {
-    const normalized = normalizeHttpUrl(url);
-    if (!normalized || !isNavigationAllowedForTab(tab, normalized)) return;
-
-    const recoveryTarget = instanceTabLoginRecoveryTarget(tab, normalized);
-    tab.url = normalized;
-    if (recoveryTarget) {
-      update();
-      if (tab.loginRecoveryAttempted || tab.loginRecoveryInFlight) return;
-      tab.loginRecoveryAttempted = true;
-      tab.loginRecoveryInFlight = true;
-      void (async () => {
-        try {
-          const login = await loginInstanceWebUiSession(recoveryTarget, wc);
-          if (!login.succeeded || !instanceTabs.has(tab.id) || wc.isDestroyed?.()) return;
-          tab.url = recoveryTarget.url;
-          tab.loading = true;
-          update();
-          await wc.loadURL(recoveryTarget.url);
-        } catch {
-          // Leave the login page visible when the recovery request cannot complete.
-        } finally {
-          tab.loginRecoveryInFlight = false;
-        }
-      })();
-      return;
-    }
-
-    tab.loginRecoveryAttempted = false;
-    update();
-  };
-
-  wc.setWindowOpenHandler(({ url }) => {
-    if (isNavigationAllowedForTab(tab, url)) {
-      void wc.loadURL(normalizeHttpUrl(url));
+function handleShortcut(surface, input) {
+  const action = instanceShortcutAction(surface, input, instanceTabs, activeInstanceTabId, instanceTabBounds);
+  if (!action) return;
+  if (action.type === 'zoom') return action.tab.browser.zoom(action.delta);
+  if (action.type === 'reload') return action.tab.browser.reloadIgnoringCache();
+  if (action.type === 'select') {
+    if (action.id) {
+      setActiveInstanceTab(action.id);
+      instanceTabs.get(action.id).browser.focus();
     } else {
-      void openExternalIfSafe(url);
+      selectInstanceHome();
+      native.post('window.focus', { id: 'main' });
     }
-    return { action: 'deny' };
-  });
+  }
+}
 
-  wc.on('will-navigate', blockNavigation);
-  wc.on('will-redirect', blockNavigation);
-  wc.on('did-start-loading', () => {
-    tab.loading = true;
-    update();
-  });
-  wc.on('did-stop-loading', () => {
-    tab.loading = false;
-    tab.canReload = true;
-    applyActiveInstanceTabBounds();
-    applyDetachedInstanceBounds(tab);
-    update();
-  });
-  wc.on('did-fail-load', () => {
-    tab.loading = false;
-    tab.canReload = true;
-    applyActiveInstanceTabBounds();
-    applyDetachedInstanceBounds(tab);
-    update();
-  });
-  wc.on('page-title-updated', (_event, title) => {
-    if (tab.titleLocked) return;
-    const cleanTitle = typeof title === 'string' ? title.trim() : '';
-    if (cleanTitle) {
-      tab.title = cleanTitle;
-      update();
-    }
-  });
-  wc.on('did-navigate', (_event, url) => {
-    handleNavigation(url);
-  });
-  wc.on('did-navigate-in-page', (_event, url) => {
-    handleNavigation(url);
-  });
-  wc.once('destroyed', () => {
-    const detachedWindow = tab.detachedWindow;
-    tab.detachedWindow = null;
-    try {
-      if (detachedWindow && !detachedWindow.isDestroyed()) detachedWindow.close();
-    } catch {
-      // ignore
-    }
-    hostGatewaySupervisor.stop(hostGatewayLeaseKey(tab), 'web_contents_destroyed');
+native.handle('launcher-shortcut', ({ surface }, input) => handleShortcut(surface, input));
+
+function attachInstanceTabEvents(tab) {
+  tab.browser.on('event', event => {
     if (!instanceTabs.has(tab.id)) return;
-    instanceTabs.delete(tab.id);
-    if (activeInstanceTabId === tab.id) {
-      activeInstanceTabId = firstEmbeddedInstanceTabId();
+    switch (event.type) {
+      case 'loading':
+        tab.loading = true;
+        tab.favicon = '';
+        break;
+      case 'loaded':
+      case 'failed':
+        tab.loading = false;
+        tab.canReload = true;
+        if (event.url && isAllowedInstanceTabNavigationUrl(tab, event.url)) tab.url = event.url;
+        applyActiveInstanceTabBounds();
+        applyDetachedInstanceBounds(tab);
+        break;
+      case 'title':
+        if (tab.titleLocked || !event.title) return;
+        tab.title = sanitizeInstanceTabTitle(event.title);
+        break;
+      case 'favicon':
+        if (tab.favicon === event.favicon) return;
+        tab.favicon = event.favicon;
+        break;
+      case 'shortcut':
+        return handleShortcut(tab.id, event.input);
+      case 'external':
+        if (!SMOKE) void openExternalIfSafe(event.url).catch(() => {});
+        return;
+      case 'destroyed':
+        return closeInstanceTab(tab.id);
+      default:
+        return;
     }
-    applyActiveInstanceTabBounds();
     sendInstanceTabsEvent();
   });
 }
 
+native.on('document.ready', event => {
+  if (event?.surface === 'main') developerProjects.closeDeveloperProjects(PROJECT_OWNER);
+});
+native.on('launcher.link', url => { if (!SMOKE) void openExternalIfSafe(url).catch(() => {}); });
+native.on('window.closed', id => {
+  const tab = instanceTabs.get(id);
+  if (tab?.detached || tab?.detaching) closeInstanceTab(id);
+});
+
 async function applyInstanceUiSection(tab, section) {
   const script = instanceUiSectionScript(section);
-  const wc = tab?.view?.webContents;
+  const wc = tab?.browser;
   if (!script || !wc || wc.isDestroyed?.()) return false;
   try {
     return await wc.executeJavaScript(script, true);
@@ -2832,67 +1266,29 @@ async function applyInstanceUiSection(tab, section) {
   }
 }
 
-async function openInstanceTab(target) {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    throw createTabTargetError('UI_UNAVAILABLE', 'Launcher window is not available.');
-  }
 
-  let existing = findInstanceTabByKey(target.key);
-  if (existing?.detached) {
-    const detachedWindow = existing.detachedWindow;
-    if (detachedWindow && !detachedWindow.isDestroyed()) {
-      existing.title = target.title || existing.title;
-      existing.color = normalizeInstanceColor(target.color);
-      existing.icon = normalizeInstanceIcon(target.icon);
-      existing.gatewayHost = gatewayHostUrl(target.url) || existing.gatewayHost || '';
-      detachedWindow.setTitle(existing.title);
-      detachedWindow.show();
-      detachedWindow.focus();
-      await applyInstanceUiSection(existing, target.section);
-      return { opened: true, tabId: existing.id, focusedExisting: true, detached: true };
-    }
-    instanceTabs.delete(existing.id);
-    hostGatewaySupervisor.stop(hostGatewayLeaseKey(existing), 'detached_window_destroyed');
-    existing = null;
-  }
+async function openInstanceTab(target) {
+  if (closing || !showingApp) throw createTabTargetError('UI_UNAVAILABLE', 'Launcher is not available.');
+  const existing = findInstanceTabByKey(target.key);
   if (existing) {
     existing.title = target.title || existing.title;
-    existing.titleLocked = Boolean(target.title) || existing.titleLocked;
-    existing.containerId = target.containerId || existing.containerId || '';
-    existing.instanceId = target.instanceId || existing.instanceId || '';
     existing.color = normalizeInstanceColor(target.color);
     existing.icon = normalizeInstanceIcon(target.icon);
     existing.gatewayHost = gatewayHostUrl(target.url) || existing.gatewayHost || '';
-    const nextUrl = normalizeHttpUrl(target.url);
-    const didLogin = await loginInstanceWebUiSession(target, existing.view?.webContents);
-    const existingUrl = normalizeHttpUrl(existing.url);
-    const existingPath = existingUrl ? new URL(existingUrl).pathname : '';
-    if (nextUrl && nextUrl !== normalizeHttpUrl(existing.url)) {
-      existing.url = nextUrl;
-      existing.loading = true;
-      sendInstanceTabsEvent();
-      await existing.view?.webContents?.loadURL(nextUrl);
-    } else if (nextUrl && didLogin?.attempted && existingPath === '/login') {
-      existing.url = nextUrl;
-      existing.loading = true;
-      sendInstanceTabsEvent();
-      await existing.view?.webContents?.loadURL(nextUrl);
+    if (existing.detached) {
+      native.post('window.focus', { id: existing.id });
+    } else {
+      if (!existing.loading) await existing.browser.navigate(target);
+      setActiveInstanceTab(existing.id);
     }
     await applyInstanceUiSection(existing, target.section);
-    setActiveInstanceTab(existing.id);
-    return { opened: true, tabId: existing.id, focusedExisting: true };
+    return { opened: true, tabId: existing.id, focusedExisting: true, detached: !!existing.detached };
   }
-
-  if (!mainWindow.contentView || typeof mainWindow.contentView.addChildView !== 'function') {
-    throw createTabTargetError('UI_UNAVAILABLE', 'Launcher Instance tabs are not available.');
-  }
-
   const previousActiveTabId = activeInstanceTabId;
-  const view = new WebContentsView({ webPreferences: createInstanceWebPreferences() });
-  tagLauncherWebContents(view.webContents);
-  view.setBackgroundColor('#131313');
+  const id = nextInstanceTabId();
+  const browser = new InstanceBrowser(id, target, SMOKE ? null : instanceCredentialsForCliTarget);
   const tab = {
-    id: nextInstanceTabId(),
+    id,
     key: target.key,
     kind: target.kind,
     title: target.title,
@@ -2907,24 +1303,22 @@ async function openInstanceTab(target) {
     canReload: false,
     hostAccess: hostAccessStatus('connecting', { message: 'Preparing Launcher Host access…' }),
     hostAccessConfig: null,
-    view
+    browser
   };
 
   instanceTabs.set(tab.id, tab);
-  mainWindow.contentView.addChildView(view);
   attachInstanceTabEvents(tab);
   activeInstanceTabId = tab.id;
   applyActiveInstanceTabBounds();
   sendInstanceTabsEvent();
 
   try {
-    await loginInstanceWebUiSession(target, view.webContents);
-    await view.webContents.loadURL(target.url);
+    await browser.open(target);
+    if (!instanceTabs.has(id) || browser.isDestroyed()) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance closed.');
     await applyInstanceUiSection(tab, target.section);
-    void startHostGatewayForTab(tab);
+    if (!SMOKE && instanceTabs.has(id)) void startHostGatewayForTab(tab);
   } catch (error) {
-    instanceTabs.delete(tab.id);
-    destroyInstanceTab(tab, 'open_failed');
+    if (instanceTabs.delete(tab.id)) destroyInstanceTab(tab, 'open_failed');
     if (activeInstanceTabId === tab.id) {
       activeInstanceTabId = instanceTabs.has(previousActiveTabId)
         ? previousActiveTabId
@@ -2961,98 +1355,45 @@ function reloadInstanceTab(id) {
   if (!tab) {
     throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab not found.');
   }
-  const wc = tab.view?.webContents;
-  reloadInstanceWebContents(wc);
+  if (!tab.canReload) throw createTabTargetError('UI_UNAVAILABLE', 'The Instance is still loading.');
+  tab.browser.reloadIgnoringCache();
   return { reloaded: true, tabId };
 }
 
+
 async function detachInstanceTab(id) {
-  const tabId = typeof id === 'string' ? id : '';
-  const tab = tabId ? instanceTabs.get(tabId) : null;
-  if (!tab) {
-    throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab not found.');
-  }
+  const tab = instanceTabs.get(id);
+  if (!tab || tab.detaching) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab not available.');
   if (tab.detached) {
-    tab.detachedWindow?.show();
-    tab.detachedWindow?.focus();
-    return { detached: true, tabId };
+    native.post('window.focus', { id });
+    return { detached: true, tabId: id };
   }
-
-  const detachedWindow = await openDetachedInstanceWindow(tab);
-  if (!instanceTabs.has(tabId)) {
-    detachedWindow.close();
-    throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab was closed before it could be detached.');
-  }
-
-  tab.detached = true;
-  tab.detachedWindow = detachedWindow;
-  tab.detachedContentVisible = true;
-  const closeDetachedLease = () => {
-    if (tab.detachedWindow !== detachedWindow) return;
-    tab.detachedWindow = null;
-    instanceTabs.delete(tabId);
-    destroyInstanceTab(tab, 'detached_window_closed');
-    if (activeInstanceTabId === tabId) activeInstanceTabId = firstEmbeddedInstanceTabId();
+  if (!tab.canReload) throw createTabTargetError('UI_UNAVAILABLE', 'The Instance is still loading.');
+  tab.detaching = true;
+  try {
+    await native.request('instance.detach', { id, title: tab.title });
+    if (!instanceTabs.has(id)) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab closed.');
+    tab.detached = true;
+    tab.detachedContentVisible = true;
+    if (activeInstanceTabId === id) activeInstanceTabId = firstEmbeddedInstanceTabId();
+    applyDetachedInstanceBounds(tab);
     applyActiveInstanceTabBounds();
     sendInstanceTabsEvent();
-    try {
-      if (!detachedWindow.isDestroyed()) detachedWindow.close();
-    } catch {
-      // ignore
-    }
-  };
-  detachedWindow.once('closed', closeDetachedLease);
-  detachedWindow.webContents.once('destroyed', closeDetachedLease);
-
-  try {
-    mainWindow.contentView.removeChildView(tab.view);
-    detachedWindow.contentView.addChildView(tab.view);
-    applyDetachedInstanceBounds(tab);
-  } catch (error) {
-    tab.detached = false;
-    tab.detachedWindow = null;
-    try { mainWindow.contentView.addChildView(tab.view); } catch { /* ignore */ }
-    detachedWindow.close();
-    throw error;
+    return { detached: true, tabId: id };
+  } finally {
+    tab.detaching = false;
   }
-  if (activeInstanceTabId === tabId) {
-    activeInstanceTabId = firstEmbeddedInstanceTabId();
-  }
-  applyActiveInstanceTabBounds();
-  sendInstanceTabsEvent();
-  detachedWindow.show();
-  return { detached: true, tabId };
 }
 
-function reattachInstanceTab(id) {
-  const tabId = typeof id === 'string' ? id : '';
-  const tab = tabId ? instanceTabs.get(tabId) : null;
-  if (!tab?.detached || !tab.detachedWindow || tab.detachedWindow.isDestroyed()) {
-    throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
-  }
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    throw createTabTargetError('UI_UNAVAILABLE', 'Launcher window is not available.');
-  }
-
-  const detachedWindow = tab.detachedWindow;
-  detachedWindow.contentView.removeChildView(tab.view);
-  try {
-    mainWindow.contentView.addChildView(tab.view);
-  } catch (error) {
-    try { detachedWindow.contentView.addChildView(tab.view); } catch { /* ignore */ }
-    throw error;
-  }
+async function reattachInstanceTab(id) {
+  const tab = instanceTabs.get(id);
+  if (!tab?.detached) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
+  await native.request('instance.reattach', { id });
+  if (!instanceTabs.has(id)) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab closed.');
   tab.detached = false;
-  tab.detachedWindow = null;
   tab.detachedContentVisible = true;
-  activeInstanceTabId = tab.id;
-  applyActiveInstanceTabBounds();
-  sendInstanceTabsEvent();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  detachedWindow.close();
-  return { detached: false, tabId };
+  setActiveInstanceTab(id);
+  return { detached: false, tabId: id };
 }
 
 function shellSingleQuote(value) {
@@ -3107,9 +1448,7 @@ async function chooseA0CliWorkingDirectory(ownerWindow) {
     defaultPath: os.homedir(),
     properties: ['openDirectory', 'createDirectory']
   };
-  const result = ownerWindow && !ownerWindow.isDestroyed()
-    ? await dialog.showOpenDialog(ownerWindow, options)
-    : await dialog.showOpenDialog(options);
+  const result = await choose(ownerWindow, options);
   if (result?.canceled) return '';
 
   const selected = Array.isArray(result?.filePaths) ? result.filePaths[0] : '';
@@ -3129,38 +1468,40 @@ function firstPathLine(value) {
     .find(Boolean) || '';
 }
 
-function findCommandOnPath(command) {
-  const cmd = String(command || '').trim();
-  if (!cmd) return '';
-
-  if (process.platform === 'win32') {
-    try {
-      const found = childProcess.spawnSync('where.exe', [cmd], {
-        encoding: 'utf8',
-        windowsHide: true
-      });
-      if (found.status === 0) return firstPathLine(found.stdout);
-    } catch {
-      // ignore
-    }
-    return '';
-  }
-
-  try {
-    const found = childProcess.spawnSync('sh', ['-lc', `command -v ${shellSingleQuote(cmd)}`], {
-      encoding: 'utf8'
-    });
-    if (found.status === 0) return firstPathLine(found.stdout);
-  } catch {
-    // ignore
-  }
-  return '';
+// The same event loop serves window requests and gateway shutdown. A slow
+// login shell or CLI must never hold it up while checking capabilities.
+function runCliCommand(command, args, options = {}) {
+  return new Promise((resolve) => {
+    const child = childProcess.execFile(command, args, {
+      encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', windowsHide: true,
+      ...options
+    }, (error, stdout, stderr) => resolve({
+      status: error ? (error.code || -1) : 0, stdout, stderr, error
+    }));
+    child.stdin?.end();
+  }).catch(error => ({ status: -1, stdout: '', stderr: '', error }));
 }
 
-function findA0CliCommandBinary() {
+async function probeA0Cli(cli, args) {
+  const binary = existingFilePath(cli);
+  if (!binary) return { status: -1, stdout: '', stderr: '' };
+  return runCliCommand(binary, args, {
+    env: { ...process.env, TERM: 'dumb', NO_COLOR: '1' }
+  });
+}
+
+async function findCommandOnPath(command) {
+  const cmd = String(command || '').trim();
+  if (!cmd) return '';
+  const found = process.platform === 'win32'
+    ? await runCliCommand('where.exe', [cmd])
+    : await runCliCommand('sh', ['-lc', `command -v ${shellSingleQuote(cmd)}`]);
+  return found.status === 0 ? firstPathLine(found.stdout) : '';
+}
+
+async function findA0CliCommandBinary() {
   const binary = process.platform === 'win32' ? 'a0.exe' : 'a0';
-  const pathCommand = findCommandOnPath('a0');
-  if (pathCommand) return pathCommand;
+  const pathCommand = await findCommandOnPath('a0');
 
   const home = os.homedir();
   const candidates = process.platform === 'win32'
@@ -3174,29 +1515,28 @@ function findA0CliCommandBinary() {
         '/usr/bin/a0'
       ];
 
-  for (const candidate of candidates) {
-    const existing = existingFilePath(candidate);
-    if (existing) return existing;
-  }
-  return '';
+  // Only a system command counts as installed. The development checkout
+  // can serve a gateway without changing the Install A0 CLI menu action.
+  a0CliCommandBinary = pathCommand || candidates.find(existingFilePath) || '';
+  return a0CliCommandBinary;
 }
 
 function getA0CliStatus() {
-  const commandPath = findA0CliCommandBinary();
+  if (SMOKE) return { installed: false, status: 'idle' };
   return {
-    installed: !!commandPath,
+    installed: !!a0CliCommandBinary,
     installing: a0CliEnsureState === 'checking' || a0CliEnsureState === 'installing',
-    command: commandPath ? 'a0' : ''
+    command: a0CliCommandBinary ? 'a0' : ''
   };
 }
 
-function findA0CliBinary({ requireGateway = false } = {}) {
+async function findA0CliBinary({ requireGateway = false } = {}) {
   const repoRoot = USING_LOCAL_CONTENT ? LOCAL_REPO_DIR : path.resolve(__dirname, '..');
   const siblingConnector = path.resolve(repoRoot, '..', 'a0-connector');
   const siblingBinary = process.platform === 'win32'
     ? path.join(siblingConnector, '.venv', 'Scripts', 'a0.exe')
     : path.join(siblingConnector, '.venv', 'bin', 'a0');
-  const commandBinary = findA0CliCommandBinary();
+  const commandBinary = await findA0CliCommandBinary();
   const preferredCandidates = USING_LOCAL_CONTENT
     ? [siblingBinary, commandBinary]
     : [commandBinary, siblingBinary];
@@ -3209,15 +1549,14 @@ function findA0CliBinary({ requireGateway = false } = {}) {
     : [
         process.env.A0_CLI_PATH,
         ...preferredCandidates,
-        '/home/eclypso/a0/a0-connector/.venv/bin/a0',
         '/opt/homebrew/bin/a0',
         '/usr/local/bin/a0',
         '/usr/bin/a0'
       ];
 
-  for (const candidate of candidates) {
+  for (const candidate of new Set(candidates)) {
     const existing = existingFilePath(candidate);
-    if (existing && (!requireGateway || a0CliSupportsGateway(existing))) return existing;
+    if (existing && (!requireGateway || await a0CliSupportsGateway(existing))) return existing;
   }
 
   const err = new Error(requireGateway
@@ -3227,28 +1566,17 @@ function findA0CliBinary({ requireGateway = false } = {}) {
   throw err;
 }
 
-function findCompatibleA0CliBinary() {
+async function findCompatibleA0CliBinary() {
   try {
-    return findA0CliBinary({ requireGateway: true });
+    return await findA0CliBinary({ requireGateway: true });
   } catch {
     return '';
   }
 }
 
-function readA0CliVersion(cli) {
-  const binary = existingFilePath(cli);
-  if (!binary) return '';
-  try {
-    const result = childProcess.spawnSync(binary, ['--version'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      env: { ...process.env, TERM: 'dumb', NO_COLOR: '1' },
-      windowsHide: true
-    });
-    return normalizeA0CliVersion(`${result.stdout || ''}\n${result.stderr || ''}`);
-  } catch {
-    return '';
-  }
+async function readA0CliVersion(cli) {
+  const { status, stdout, stderr } = await probeA0Cli(cli, ['--version']);
+  return status === 0 ? normalizeA0CliVersion(`${stdout}\n${stderr}`) : '';
 }
 
 async function fetchLatestA0CliVersion() {
@@ -3256,7 +1584,7 @@ async function fetchLatestA0CliVersion() {
   const timer = setTimeout(() => controller.abort(), 10000);
   timer.unref?.();
   try {
-    const response = await net.fetch(A0_CLI_RELEASE_API_URL, {
+    const response = await fetch(A0_CLI_RELEASE_API_URL, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': 'A0-Launcher'
@@ -3272,7 +1600,7 @@ async function fetchLatestA0CliVersion() {
 }
 
 async function publishA0CliStatus() {
-  if (!contentInitialized || mainWindowMode !== 'app') return;
+  if (!showingApp) return;
   try {
     const state = await dockerManager.getDockerManagerState();
     sendDockerManagerEvent('docker-manager:state', sanitizeDockerManagerState(state));
@@ -3294,9 +1622,9 @@ function ensureA0CliInstalled({ force = false } = {}) {
 
   a0CliEnsurePromise = (async () => {
     setA0CliEnsureState('checking');
-    const installedCli = findA0CliCommandBinary();
-    const supportsGateway = !!installedCli && a0CliSupportsGateway(installedCli);
-    const currentVersion = readA0CliVersion(installedCli);
+    const installedCli = await findA0CliCommandBinary();
+    const supportsGateway = !!installedCli && await a0CliSupportsGateway(installedCli);
+    const currentVersion = supportsGateway ? await readA0CliVersion(installedCli) : '';
     let latestVersion = '';
     if (installedCli && supportsGateway) {
       try {
@@ -3313,9 +1641,8 @@ function ensureA0CliInstalled({ force = false } = {}) {
       latestVersion
     });
     if (!installRequired) {
-      const compatible = findCompatibleA0CliBinary() || installedCli;
-      setA0CliEnsureState('ready', compatible);
-      return compatible;
+      setA0CliEnsureState('ready', installedCli);
+      return installedCli;
     }
 
     setA0CliEnsureState('installing');
@@ -3323,10 +1650,10 @@ function ensureA0CliInstalled({ force = false } = {}) {
       if (installedCli && supportsGateway) {
         await runA0CliUpdate(installedCli);
       } else {
-        await runA0CliInstaller({ fetch: net.fetch.bind(net) });
+        await runA0CliInstaller({ fetch });
       }
-      const installed = findA0CliCommandBinary();
-      if (!installed || !a0CliSupportsGateway(installed)) {
+      const installed = await findA0CliCommandBinary();
+      if (!installed || !await a0CliSupportsGateway(installed)) {
         const error = new Error('The installed A0 CLI does not provide Launcher Host access.');
         error.code = 'CLI_INSTALL_FAILED';
         throw error;
@@ -3334,7 +1661,7 @@ function ensureA0CliInstalled({ force = false } = {}) {
       setA0CliEnsureState('ready', installed);
       return installed;
     } catch (error) {
-      const compatible = findCompatibleA0CliBinary();
+      const compatible = await findCompatibleA0CliBinary();
       if (compatible) {
         console.warn('[a0-cli] install or update failed; keeping the compatible CLI', error?.message || error);
         setA0CliEnsureState('ready', compatible);
@@ -3353,34 +1680,17 @@ function ensureA0CliInstalled({ force = false } = {}) {
   return pending;
 }
 
-function a0CliSupportsOption(cli, option) {
-  const binary = existingFilePath(cli);
-  const flag = String(option || '').trim();
-  if (!binary || !flag) return false;
-
-  try {
-    const checked = childProcess.spawnSync(binary, ['--help'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      env: { ...process.env, TERM: 'dumb', NO_COLOR: '1' },
-      windowsHide: true
-    });
-    const helpText = `${checked.stdout || ''}\n${checked.stderr || ''}`;
-    return helpText.includes(flag);
-  } catch {
-    return false;
-  }
-}
-
-function a0CliLaunchArgs(host, cli) {
+async function a0CliLaunchArgs(host, cli) {
   const args = ['--host', host];
-  if (a0CliSupportsOption(cli, '--connect')) {
+  const { status, stdout, stderr } = await probeA0Cli(cli, ['--help']);
+  const help = `${stdout}\n${stderr}`;
+  if (status === 0 && help.includes('--connect') && help.includes('--no-docker-discovery')) {
     args.push('--no-docker-discovery', '--connect');
   }
   return args;
 }
 
-function findDockerCliBinary() {
+async function findDockerCliBinary() {
   const binary = process.platform === 'win32' ? 'docker.exe' : 'docker';
   const overrides = [
     existingFilePath(process.env.A0_DOCKER_CLI_PATH),
@@ -3388,7 +1698,7 @@ function findDockerCliBinary() {
   ].filter(Boolean);
   if (overrides.length) return overrides[0];
 
-  const pathCommand = findCommandOnPath(binary);
+  const pathCommand = await findCommandOnPath(binary);
   if (pathCommand) return pathCommand;
 
   const home = os.homedir();
@@ -3435,7 +1745,7 @@ function spawnDetached(command, args, options = {}) {
 }
 
 function terminalWrapperDir() {
-  const dir = path.join(app.getPath('userData'), 'terminal-wrappers');
+  const dir = path.join(USER_DATA_DIR, 'terminal-wrappers');
   fsSync.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -3498,9 +1808,9 @@ function writeDockerLoginPowerShellWrapper(dockerCli) {
   return scriptPath;
 }
 
-function writeA0CliLaunchShellWrapper(host, cli, workingDirectory) {
+async function writeA0CliLaunchShellWrapper(host, cli, workingDirectory) {
   const scriptPath = path.join(terminalWrapperDir(), 'a0-cli-launch.sh');
-  const cliArgs = a0CliLaunchArgs(host, cli);
+  const cliArgs = await a0CliLaunchArgs(host, cli);
   const script = [
     '#!/usr/bin/env bash',
     'set -u',
@@ -3532,9 +1842,9 @@ function writeA0CliLaunchShellWrapper(host, cli, workingDirectory) {
   return scriptPath;
 }
 
-function writeA0CliLaunchPowerShellWrapper(host, cli, workingDirectory) {
+async function writeA0CliLaunchPowerShellWrapper(host, cli, workingDirectory) {
   const scriptPath = path.join(terminalWrapperDir(), 'a0-cli-launch.ps1');
-  const cliArgs = a0CliLaunchArgs(host, cli);
+  const cliArgs = await a0CliLaunchArgs(host, cli);
   const script = [
     `$env:AGENT_ZERO_HOST = ${powerShellSingleQuote(host)}`,
     `Set-Location -LiteralPath ${powerShellSingleQuote(workingDirectory)}`,
@@ -3568,101 +1878,16 @@ function normalizeContainerId(value) {
   return /^[a-f0-9]+$/i.test(id) ? id : '';
 }
 
-function credentialsErrorShouldBlockCli(error) {
-  const code = error && typeof error === 'object' ? error.code : '';
-  return code === 'CREDENTIAL_STORAGE_UNAVAILABLE' || code === 'CREDENTIALS_UNREADABLE';
+function instanceCredentialsForCliTarget(target) {
+  return resolveInstanceCredentials(target, dockerManager);
 }
 
-async function localInstanceCredentialsForCli(containerId) {
-  const id = normalizeContainerId(containerId);
-  if (!id) return null;
-  try {
-    return await dockerManager.getLocalInstanceCredentials(id);
-  } catch (error) {
-    if (credentialsErrorShouldBlockCli(error)) throw error;
-    return null;
-  }
-}
-
-async function remoteInstanceCredentialsForCli(instanceId) {
-  const id = String(instanceId || '').trim();
-  if (!id) return null;
-  try {
-    return await dockerManager.getRemoteInstanceCredentials(id);
-  } catch (error) {
-    if (credentialsErrorShouldBlockCli(error)) throw error;
-    return null;
-  }
-}
-
-async function instanceCredentialsForCliTarget(target) {
-  if (!cliCredentialsAllowedForTarget(target)) return null;
-  if (target?.kind === 'remote') {
-    const credentials = await remoteInstanceCredentialsForCli(target.instanceId);
-    const remote = await dockerManager.getRemoteInstance(target.instanceId);
-    if (!isAllowedInstanceTabNavigationUrl({ kind: 'remote', url: remote.url }, target.url)) {
-      throw createTabTargetError('INSTANCE_CHANGED', 'This Instance URL changed. Open the Instance again.');
-    }
-    return credentials;
-  }
-  return await localInstanceCredentialsForCli(target?.containerId);
-}
-
-async function loginInstanceWebUiSession(target, webContents) {
-  if (!webContents?.session) {
-    return { attempted: false };
-  }
-
-  let credentials = null;
-  try {
-    credentials = await instanceCredentialsForCliTarget(target);
-  } catch {
-    return { attempted: false };
-  }
-  if (webContents.isDestroyed?.()) return { attempted: false };
-  const request = webUiLoginRequestForTarget(target, credentials);
-  if (!request) return { attempted: false };
-
-  try {
-    return await new Promise((resolve) => {
-      // Electron fetch rejects manual redirects, including successful logins.
-      const client = net.request({
-        url: request.url,
-        method: 'POST',
-        session: webContents.session,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        redirect: 'manual',
-        credentials: 'include'
-      });
-      let settled = false;
-      const finish = (succeeded = false) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve({ attempted: true, succeeded });
-        client.abort();
-      };
-      const timer = setTimeout(() => finish(), 15000);
-      client.once('redirect', (statusCode, method, redirectURL) => {
-        finish(method === 'GET' && instanceLoginRedirectSucceeded(target, {
-          method: 'POST', resourceType: 'mainFrame', url: request.url, statusCode, redirectURL
-        }));
-      });
-      client.once('response', () => finish());
-      client.once('error', () => finish());
-      client.end(request.body);
-    });
-  } catch {
-    return { attempted: true, succeeded: false };
-  }
-}
-
-function openA0CliTerminalWindows(host, cli, workingDirectory, credentials = null) {
-  const scriptPath = writeA0CliLaunchPowerShellWrapper(host, cli, workingDirectory);
+async function openA0CliTerminalWindows(host, cli, workingDirectory, credentials = null) {
+  const scriptPath = await writeA0CliLaunchPowerShellWrapper(host, cli, workingDirectory);
   const psArgs = ['-NoLogo', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath];
   const env = a0CliLaunchEnv(host, credentials);
 
-  if (findCommandOnPath('wt.exe')) {
+  if (await findCommandOnPath('wt.exe')) {
     try {
       spawnDetached('wt.exe', [
         'new-tab',
@@ -3683,7 +1908,7 @@ function openA0CliTerminalWindows(host, cli, workingDirectory, credentials = nul
     `$argumentList = ${powerShellArrayLiteral(psArgs)}`,
     `Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentList -WorkingDirectory ${powerShellSingleQuote(workingDirectory)} -WindowStyle Normal`
   ].join('; ');
-  const launched = childProcess.spawnSync('powershell.exe', [
+  const launched = await runCliCommand('powershell.exe', [
     '-NoLogo',
     '-NoProfile',
     '-ExecutionPolicy',
@@ -3691,10 +1916,9 @@ function openA0CliTerminalWindows(host, cli, workingDirectory, credentials = nul
     '-Command',
     launcherScript
   ], {
-    encoding: 'utf8',
+    timeout: 30000,
     env,
-    cwd: workingDirectory,
-    windowsHide: true
+    cwd: workingDirectory
   });
   if (launched.error || launched.status !== 0) {
     const detail = launched.error?.message || launched.stderr?.trim() || `PowerShell exited with code ${launched.status}`;
@@ -3705,8 +1929,8 @@ function openA0CliTerminalWindows(host, cli, workingDirectory, credentials = nul
   return { opened: true, command: 'powershell.exe' };
 }
 
-function openA0CliTerminalMac(host, cli, workingDirectory, credentials = null) {
-  const scriptPath = writeA0CliLaunchShellWrapper(host, cli, workingDirectory);
+async function openA0CliTerminalMac(host, cli, workingDirectory, credentials = null) {
+  const scriptPath = await writeA0CliLaunchShellWrapper(host, cli, workingDirectory);
   const command = `bash ${shellSingleQuote(scriptPath)}`;
 
   spawnDetached('osascript', [
@@ -3721,8 +1945,8 @@ function openA0CliTerminalMac(host, cli, workingDirectory, credentials = null) {
   return { opened: true, command: 'Terminal.app' };
 }
 
-function openA0CliTerminalLinux(host, cli, workingDirectory, credentials = null) {
-  const scriptPath = writeA0CliLaunchShellWrapper(host, cli, workingDirectory);
+async function openA0CliTerminalLinux(host, cli, workingDirectory, credentials = null) {
+  const scriptPath = await writeA0CliLaunchShellWrapper(host, cli, workingDirectory);
   const env = a0CliLaunchEnv(host, credentials);
   const candidates = [
     ['gnome-terminal', ['--', 'bash', scriptPath]],
@@ -3735,7 +1959,7 @@ function openA0CliTerminalLinux(host, cli, workingDirectory, credentials = null)
   let lastError = null;
   for (const [cmd, args] of candidates) {
     try {
-      const found = findCommandOnPath(cmd);
+      const found = await findCommandOnPath(cmd);
       if (!found) continue;
       spawnDetached(cmd, args, {
         env,
@@ -3752,11 +1976,11 @@ function openA0CliTerminalLinux(host, cli, workingDirectory, credentials = null)
   throw err;
 }
 
-function openDockerLoginTerminalWindows(dockerCli) {
+async function openDockerLoginTerminalWindows(dockerCli) {
   const scriptPath = writeDockerLoginPowerShellWrapper(dockerCli);
   const psArgs = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath];
 
-  if (findCommandOnPath('wt.exe')) {
+  if (await findCommandOnPath('wt.exe')) {
     try {
       spawnDetached('wt.exe', ['new-tab', '--title', 'Docker Login', 'powershell.exe', ...psArgs], { env: process.env });
       return { opened: true, command: 'wt.exe' };
@@ -3769,7 +1993,7 @@ function openDockerLoginTerminalWindows(dockerCli) {
     `$argumentList = ${powerShellArrayLiteral(psArgs)}`,
     "Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentList -WindowStyle Normal"
   ].join('; ');
-  const launched = childProcess.spawnSync('powershell.exe', [
+  const launched = await runCliCommand('powershell.exe', [
     '-NoLogo',
     '-NoProfile',
     '-ExecutionPolicy',
@@ -3777,9 +2001,7 @@ function openDockerLoginTerminalWindows(dockerCli) {
     '-Command',
     launcherScript
   ], {
-    encoding: 'utf8',
-    env: process.env,
-    windowsHide: true
+    timeout: 30000
   });
   if (launched.error || launched.status !== 0) {
     const detail = launched.error?.message || launched.stderr?.trim() || `PowerShell exited with code ${launched.status}`;
@@ -3805,7 +2027,7 @@ function openDockerLoginTerminalMac(dockerCli) {
   return { opened: true, command: 'Terminal.app' };
 }
 
-function openDockerLoginTerminalLinux(dockerCli) {
+async function openDockerLoginTerminalLinux(dockerCli) {
   const scriptPath = writeDockerLoginShellWrapper(dockerCli);
   const command = `bash ${shellSingleQuote(scriptPath)}`;
   const candidates = [
@@ -3819,7 +2041,7 @@ function openDockerLoginTerminalLinux(dockerCli) {
   let lastError = null;
   for (const [cmd, args] of candidates) {
     try {
-      const found = findCommandOnPath(cmd);
+      const found = await findCommandOnPath(cmd);
       if (!found) continue;
       spawnDetached(cmd, args, { env: process.env });
       return { opened: true, command: cmd };
@@ -3833,8 +2055,8 @@ function openDockerLoginTerminalLinux(dockerCli) {
   throw err;
 }
 
-function openDockerLoginTerminal() {
-  const dockerCli = findDockerCliBinary();
+async function openDockerLoginTerminal() {
+  const dockerCli = await findDockerCliBinary();
   if (process.platform === 'win32') return openDockerLoginTerminalWindows(dockerCli);
   if (process.platform === 'darwin') return openDockerLoginTerminalMac(dockerCli);
   if (process.platform === 'linux') return openDockerLoginTerminalLinux(dockerCli);
@@ -3878,7 +2100,7 @@ async function resolveA0CliTerminalTarget(host, options = {}) {
 
 async function openA0CliTerminal(host, ownerWindow, options = {}) {
   const target = await resolveA0CliTerminalTarget(host, options);
-  const cli = findA0CliCommandBinary() || await ensureA0CliInstalled();
+  const cli = await findA0CliCommandBinary() || await ensureA0CliInstalled();
   const credentials = await instanceCredentialsForCliTarget(target);
   const workingDirectory = await chooseA0CliWorkingDirectory(ownerWindow);
   if (!workingDirectory) return { opened: false, canceled: true };
@@ -3914,11 +2136,11 @@ function getDockerDesktopInstallerConfig() {
 async function installDockerDesktop() {
   const cfg = getDockerDesktopInstallerConfig();
   if (!cfg) {
-    await shell.openExternal('https://docs.docker.com/engine/install/');
+    await openExternal('https://docs.docker.com/engine/install/');
     return { started: true, openedDocs: true };
   }
 
-  const response = await net.fetch(cfg.url, {
+  const response = await fetch(cfg.url, {
     headers: {
       'Accept': 'application/octet-stream',
       'User-Agent': 'A0-Launcher'
@@ -3929,18 +2151,15 @@ async function installDockerDesktop() {
   }
 
   const buffer = Buffer.from(await response.arrayBuffer());
-  const targetPath = path.join(app.getPath('downloads'), cfg.fileName);
+  const targetPath = path.join(DOWNLOADS, cfg.fileName);
   await fs.writeFile(targetPath, buffer);
 
   if (process.platform === 'darwin') {
-    await shell.openPath(targetPath);
+    await native.request('openPath', { path: targetPath });
     return { started: true, installerPath: targetPath, installerType: 'dmg' };
   }
 
-  const opened = await shell.openPath(targetPath);
-  if (opened) {
-    throw new Error(`Failed to open Docker installer: ${opened}`);
-  }
+  await native.request('openPath', { path: targetPath });
   return { started: true, installerPath: targetPath, installerType: 'exe' };
 }
 
@@ -3954,10 +2173,7 @@ async function openHostFolder(folderPath) {
     if (!stat.isDirectory()) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Storage folder is not a directory.' });
     }
-    const opened = await shell.openPath(targetPath);
-    if (opened) {
-      return dockerManager.toErrorResponse({ code: 'OPEN_FAILED', message: opened });
-    }
+    await native.request('openPath', { path: targetPath });
     return { opened: true };
   } catch (error) {
     if (error?.code === 'ENOENT') {
@@ -3975,9 +2191,7 @@ async function chooseDeveloperProject(ownerWindow, ownerId, mode) {
     defaultPath: os.homedir(),
     properties: openFile ? ['openFile'] : ['openDirectory', 'createDirectory']
   };
-  const result = ownerWindow && !ownerWindow.isDestroyed()
-    ? await dialog.showOpenDialog(ownerWindow, options)
-    : await dialog.showOpenDialog(options);
+  const result = await choose(ownerWindow, options);
   if (result?.canceled) return { canceled: true };
   const selected = Array.isArray(result?.filePaths) ? result.filePaths[0] : '';
   if (!selected) return { canceled: true };
@@ -3990,12 +2204,10 @@ async function exportDeveloperFile(ownerWindow, fileName, content) {
   const options = {
     title: 'Export Docker Project File',
     buttonLabel: 'Export',
-    defaultPath: path.join(app.getPath('downloads'), suggestedName),
+    defaultPath: path.join(DOWNLOADS, suggestedName),
     properties: ['createDirectory', 'showOverwriteConfirmation']
   };
-  const result = ownerWindow && !ownerWindow.isDestroyed()
-    ? await dialog.showSaveDialog(ownerWindow, options)
-    : await dialog.showSaveDialog(options);
+  const result = await choose(ownerWindow, options, true);
   if (result?.canceled || !result?.filePath) return { canceled: true };
   return developerProjects.writeDeveloperExport(result.filePath, content);
 }
@@ -4014,13 +2226,11 @@ async function chooseBackupSavePath(ownerWindow) {
   const options = {
     title: 'Backup Instance /a0/usr',
     buttonLabel: 'Backup',
-    defaultPath: path.join(app.getPath('downloads'), `agent-zero-backup-${backupDateStamp()}.zip`),
+    defaultPath: path.join(DOWNLOADS, `agent-zero-backup-${backupDateStamp()}.zip`),
     filters: [{ name: 'Agent Zero backup', extensions: ['zip'] }],
     properties: ['createDirectory', 'showOverwriteConfirmation']
   };
-  const result = ownerWindow && !ownerWindow.isDestroyed()
-    ? await dialog.showSaveDialog(ownerWindow, options)
-    : await dialog.showSaveDialog(options);
+  const result = await choose(ownerWindow, options, true);
   if (result?.canceled) return '';
   return ensureZipExtension(result?.filePath || '');
 }
@@ -4029,13 +2239,11 @@ async function chooseBackupRestorePath(ownerWindow) {
   const options = {
     title: 'Restore Instance /a0/usr',
     buttonLabel: 'Restore',
-    defaultPath: app.getPath('downloads'),
+    defaultPath: DOWNLOADS,
     filters: [{ name: 'Agent Zero backup', extensions: ['zip'] }],
     properties: ['openFile']
   };
-  const result = ownerWindow && !ownerWindow.isDestroyed()
-    ? await dialog.showOpenDialog(ownerWindow, options)
-    : await dialog.showOpenDialog(options);
+  const result = await choose(ownerWindow, options);
   if (result?.canceled) return '';
   const selected = Array.isArray(result?.filePaths) ? result.filePaths[0] : '';
   return existingFilePath(selected);
@@ -4255,7 +2463,9 @@ function sanitizeDockerManagerState(state) {
     if (isPlainObject(c.launcherCredentials) && c.launcherCredentials.saved === true) {
       out.launcherCredentials = {
         saved: true,
-        username: typeof c.launcherCredentials.username === 'string' ? c.launcherCredentials.username : '',
+        ...(c.launcherCredentials.needsReentry === true
+          ? { needsReentry: true }
+          : { username: typeof c.launcherCredentials.username === 'string' ? c.launcherCredentials.username : '' }),
         updatedAt: typeof c.launcherCredentials.updatedAt === 'string' ? c.launcherCredentials.updatedAt : ''
       };
     }
@@ -4303,7 +2513,9 @@ function sanitizeDockerManagerState(state) {
     if (isPlainObject(r.launcherCredentials) && r.launcherCredentials.saved === true) {
       out.launcherCredentials = {
         saved: true,
-        username: typeof r.launcherCredentials.username === 'string' ? r.launcherCredentials.username : '',
+        ...(r.launcherCredentials.needsReentry === true
+          ? { needsReentry: true }
+          : { username: typeof r.launcherCredentials.username === 'string' ? r.launcherCredentials.username : '' }),
         updatedAt: typeof r.launcherCredentials.updatedAt === 'string' ? r.launcherCredentials.updatedAt : ''
       };
     }
@@ -4563,11 +2775,9 @@ function sanitizeDockerManagerProgress(progress) {
   return out.opId ? out : null;
 }
 
+
 function sendDockerManagerEvent(channel, payload) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const wc = mainWindow.webContents;
-  if (!wc || wc.isDestroyed()) return;
-  wc.send(channel, payload);
+  if (showingApp && !closing) native.publish(channel, payload);
 }
 
 function scheduleRuntimeSetupResume() {
@@ -4602,25 +2812,7 @@ function scheduleComputerUseSetupResume() {
   }, 1500).unref?.();
 }
 
-// Opted-in Remote Instance hosts, and the session verifier built from them.
-const certificateTrust = createCertificateTrust();
-
-// Set on every session, so Instance tabs and session.fetch (saved login,
-// favicon) follow the same certificate rule.
-function trustInstanceCertificates(targetSession) {
-  targetSession.setCertificateVerifyProc(certificateTrust.verify);
-}
-
-async function loadCertificateTrust() {
-  try {
-    certificateTrust.update(await dockerManager.listRemoteInstances());
-  } catch {
-    // ignore
-  }
-}
-
 dockerManager.events.on('state', (state) => {
-  certificateTrust.update(state?.remoteInstances);
   try {
     sendDockerManagerEvent('docker-manager:state', sanitizeDockerManagerState(state));
   } catch {
@@ -4638,26 +2830,26 @@ dockerManager.events.on('progress', (progress) => {
   if (sanitized) sendDockerManagerEvent('docker-manager:progress', sanitized);
 });
 
-ipcMain.handle('docker-manager:getState', async () => {
+native.handle('docker-manager:getState', async () => {
   try {
-    const state = await dockerManager.getDockerManagerState();
+    const state = SMOKE ? smokeState() : await dockerManager.getDockerManagerState();
     return sanitizeDockerManagerState(state);
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:refresh', async (_event, body) => {
+native.handle('docker-manager:refresh', async (_event, body) => {
   try {
     const forceRefresh = !isPlainObject(body) || body.forceRefresh !== false;
-    const state = await dockerManager.refreshDockerManager({ forceRefresh });
+    const state = SMOKE ? smokeState() : await dockerManager.refreshDockerManager({ forceRefresh });
     return sanitizeDockerManagerState(state);
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:setHostAccessSettings', async (_event, body) => {
+native.handle('docker-manager:setHostAccessSettings', async (_event, body) => {
   try {
     if (!isPlainObject(body)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid Host access settings' });
@@ -4676,7 +2868,7 @@ ipcMain.handle('docker-manager:setHostAccessSettings', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setSettings', async (_event, body) => {
+native.handle('docker-manager:setSettings', async (_event, body) => {
   try {
     if (!isPlainObject(body)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid Settings request' });
@@ -4732,7 +2924,7 @@ ipcMain.handle('docker-manager:setSettings', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:getA0TagProfiles', async (_event, body) => {
+native.handle('docker-manager:getA0TagProfiles', async (_event, body) => {
   try {
     if (!isPlainObject(body) || typeof body.instanceKey !== 'string') {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Choose an Agent Zero Instance.' });
@@ -4746,7 +2938,7 @@ ipcMain.handle('docker-manager:getA0TagProfiles', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setInstanceHostAccess', async (_event, body) => {
+native.handle('docker-manager:setInstanceHostAccess', async (_event, body) => {
   try {
     if (!isPlainObject(body)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid Host access settings' });
@@ -4788,7 +2980,7 @@ ipcMain.handle('docker-manager:setInstanceHostAccess', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:chooseHostAccessFolder', async (event, body) => {
+native.handle('docker-manager:chooseHostAccessFolder', async (event, body) => {
   try {
     const requested = isPlainObject(body) ? existingDirectoryPath(body.defaultPath) : '';
     const options = {
@@ -4797,10 +2989,8 @@ ipcMain.handle('docker-manager:chooseHostAccessFolder', async (event, body) => {
       defaultPath: requested || os.homedir(),
       properties: ['openDirectory', 'createDirectory']
     };
-    const ownerWindow = BrowserWindow.fromWebContents(event.sender);
-    const result = ownerWindow && !ownerWindow.isDestroyed()
-      ? await dialog.showOpenDialog(ownerWindow, options)
-      : await dialog.showOpenDialog(options);
+    const ownerWindow = event.surface;
+    const result = await choose(ownerWindow, options);
     if (result?.canceled) return { canceled: true, path: '' };
     const folder = existingDirectoryPath(result?.filePaths?.[0]);
     if (!folder) {
@@ -4812,7 +3002,7 @@ ipcMain.handle('docker-manager:chooseHostAccessFolder', async (event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:retryHostGateway', async (_event, body) => {
+native.handle('docker-manager:retryHostGateway', async (_event, body) => {
   try {
     const tab = isPlainObject(body) ? instanceTabs.get(String(body.tabId || '')) : null;
     if (!tab) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance tab not found.');
@@ -4823,7 +3013,7 @@ ipcMain.handle('docker-manager:retryHostGateway', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:hostGatewayCommand', async (_event, body) => {
+native.handle('docker-manager:hostGatewayCommand', async (_event, body) => {
   try {
     if (!isPlainObject(body)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid Host access command' });
@@ -4852,9 +3042,8 @@ ipcMain.handle('docker-manager:hostGatewayCommand', async (_event, body) => {
       const identity = hostAccessIdentity(tab);
       if (!identity) throw createTabTargetError('INSTANCE_NOT_FOUND', 'Instance identity is unavailable.');
       const resumeArg = `${COMPUTER_USE_RESUME_ARG}${identity.kind}:${identity.id}`;
-      const args = process.argv.slice(1).filter((arg) => !String(arg || '').startsWith(COMPUTER_USE_RESUME_ARG));
-      app.relaunch({ args: [...args, resumeArg] });
-      setTimeout(() => app.quit(), 100);
+      await fs.writeFile(RESUME_FILE, JSON.stringify({ resumeArg, time: Date.now() }), { mode: 0o600 });
+      native.post('app.restart');
       return { accepted: true, restarting: true };
     }
     if (!['prepare_browser', 'rearm_computer_use', 'setup_computer_use'].includes(action)) {
@@ -4898,7 +3087,7 @@ ipcMain.handle('docker-manager:hostGatewayCommand', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:install', async (_event, body) => {
+native.handle('docker-manager:install', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tag = typeof body.tag === 'string' ? body.tag : '';
@@ -4915,7 +3104,7 @@ ipcMain.handle('docker-manager:install', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:removeInstalledImage', async (_event, body) => {
+native.handle('docker-manager:removeInstalledImage', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tag = typeof body.tag === 'string' ? body.tag : '';
@@ -4925,7 +3114,7 @@ ipcMain.handle('docker-manager:removeInstalledImage', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:startActive', async () => {
+native.handle('docker-manager:startActive', async () => {
   try {
     const accepted = await dockerManager.startActiveInstance();
     if (!accepted || typeof accepted.opId !== 'string') {
@@ -4937,7 +3126,7 @@ ipcMain.handle('docker-manager:startActive', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:stopActive', async () => {
+native.handle('docker-manager:stopActive', async () => {
   try {
     const accepted = await dockerManager.stopActiveInstance();
     if (!accepted || typeof accepted.opId !== 'string') {
@@ -4949,7 +3138,7 @@ ipcMain.handle('docker-manager:stopActive', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:stopLocalInstance', async (_event, body) => {
+native.handle('docker-manager:stopLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -4963,7 +3152,7 @@ ipcMain.handle('docker-manager:stopLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:restartLocalInstance', async (_event, body) => {
+native.handle('docker-manager:restartLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -4977,7 +3166,7 @@ ipcMain.handle('docker-manager:restartLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:startLocalInstance', async (_event, body) => {
+native.handle('docker-manager:startLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -4991,7 +3180,7 @@ ipcMain.handle('docker-manager:startLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:cloneLocalInstance', async (_event, body) => {
+native.handle('docker-manager:cloneLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5008,7 +3197,7 @@ ipcMain.handle('docker-manager:cloneLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:migrateLocalInstanceStorage', async (_event, body) => {
+native.handle('docker-manager:migrateLocalInstanceStorage', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5027,11 +3216,11 @@ ipcMain.handle('docker-manager:migrateLocalInstanceStorage', async (_event, body
   }
 });
 
-ipcMain.handle('docker-manager:backupLocalInstance', async (event, body) => {
+native.handle('docker-manager:backupLocalInstance', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
-    const outputPath = await chooseBackupSavePath(BrowserWindow.fromWebContents(event.sender));
+    const outputPath = await chooseBackupSavePath(event.surface);
     if (!outputPath) return { canceled: true };
     const accepted = await dockerManager.backupLocalInstance(containerId, outputPath);
     if (!accepted || typeof accepted.opId !== 'string') {
@@ -5043,11 +3232,11 @@ ipcMain.handle('docker-manager:backupLocalInstance', async (event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:restoreLocalInstance', async (event, body) => {
+native.handle('docker-manager:restoreLocalInstance', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
-    const inputPath = await chooseBackupRestorePath(BrowserWindow.fromWebContents(event.sender));
+    const inputPath = await chooseBackupRestorePath(event.surface);
     if (!inputPath) return { canceled: true };
     const accepted = await dockerManager.restoreLocalInstance(containerId, inputPath);
     if (!accepted || typeof accepted.opId !== 'string') {
@@ -5059,7 +3248,7 @@ ipcMain.handle('docker-manager:restoreLocalInstance', async (event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setRetentionPolicy', async (_event, body) => {
+native.handle('docker-manager:setRetentionPolicy', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const keepCount = body.keepCount;
@@ -5070,7 +3259,7 @@ ipcMain.handle('docker-manager:setRetentionPolicy', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setPortPreferences', async (_event, body) => {
+native.handle('docker-manager:setPortPreferences', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const ui = body.ui;
@@ -5082,7 +3271,7 @@ ipcMain.handle('docker-manager:setPortPreferences', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setStoragePreferences', async (_event, body) => {
+native.handle('docker-manager:setStoragePreferences', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const prefs = await dockerManager.setStoragePreferences({
@@ -5097,7 +3286,7 @@ ipcMain.handle('docker-manager:setStoragePreferences', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setInstanceDefaults', async (_event, body) => {
+native.handle('docker-manager:setInstanceDefaults', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const defaults = await dockerManager.setInstanceDefaults({
@@ -5109,7 +3298,7 @@ ipcMain.handle('docker-manager:setInstanceDefaults', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:beginLocalSetup', async () => {
+native.handle('docker-manager:beginLocalSetup', async () => {
   try {
     return await dockerManager.beginLocalSetup();
   } catch (error) {
@@ -5117,7 +3306,7 @@ ipcMain.handle('docker-manager:beginLocalSetup', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:provisionRuntime', async () => {
+native.handle('docker-manager:provisionRuntime', async () => {
   try {
     const accepted = await dockerManager.provisionRuntime();
     if (!accepted || typeof accepted.opId !== 'string') {
@@ -5129,7 +3318,7 @@ ipcMain.handle('docker-manager:provisionRuntime', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:selectRuntimeEndpoint', async (_event, body) => {
+native.handle('docker-manager:selectRuntimeEndpoint', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id.trim() : '';
@@ -5139,7 +3328,7 @@ ipcMain.handle('docker-manager:selectRuntimeEndpoint', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:addRemoteInstance', async (_event, body) => {
+native.handle('docker-manager:addRemoteInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const name = typeof body.name === 'string' ? body.name : '';
@@ -5153,7 +3342,7 @@ ipcMain.handle('docker-manager:addRemoteInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:deleteRemoteInstance', async (_event, body) => {
+native.handle('docker-manager:deleteRemoteInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5163,7 +3352,7 @@ ipcMain.handle('docker-manager:deleteRemoteInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:renameRemoteInstance', async (_event, body) => {
+native.handle('docker-manager:renameRemoteInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5176,7 +3365,7 @@ ipcMain.handle('docker-manager:renameRemoteInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:updateRemoteInstance', async (_event, body) => {
+native.handle('docker-manager:updateRemoteInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5200,25 +3389,11 @@ ipcMain.handle('docker-manager:updateRemoteInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:certificateTrustRestartRequired', async (_event, body) => {
-  const url = isPlainObject(body) && typeof body.url === 'string' ? body.url : '';
-  // Read the saved opt-ins: the change that prompts this question may not have
-  // reached the published state yet.
-  await loadCertificateTrust();
-  return certificateTrust.restartRequired(url);
-});
-
-ipcMain.handle('docker-manager:restartLauncher', () => {
-  app.relaunch();
-  setTimeout(() => app.quit(), 100);
-  return { accepted: true, restarting: true };
-});
-
-ipcMain.handle('docker-manager:chooseInstanceIcon', async (event) => {
+native.handle('docker-manager:chooseInstanceIcon', async (event) => {
   try {
     const types = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
       gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon' };
-    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+    const result = await choose(event.surface, {
       title: 'Choose Instance icon',
       properties: ['openFile'],
       filters: [{ name: 'Images', extensions: Object.keys(types) }]
@@ -5240,7 +3415,7 @@ ipcMain.handle('docker-manager:chooseInstanceIcon', async (event) => {
   }
 });
 
-ipcMain.handle('docker-manager:setRemoteInstanceAppearance', async (_event, body) => {
+native.handle('docker-manager:setRemoteInstanceAppearance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5256,7 +3431,7 @@ ipcMain.handle('docker-manager:setRemoteInstanceAppearance', async (_event, body
   }
 });
 
-ipcMain.handle('docker-manager:renameLocalInstance', async (_event, body) => {
+native.handle('docker-manager:renameLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5267,7 +3442,7 @@ ipcMain.handle('docker-manager:renameLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:setLocalInstanceAppearance', async (_event, body) => {
+native.handle('docker-manager:setLocalInstanceAppearance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5282,7 +3457,7 @@ ipcMain.handle('docker-manager:setLocalInstanceAppearance', async (_event, body)
   }
 });
 
-ipcMain.handle('docker-manager:setLocalInstanceCredentials', async (_event, body) => {
+native.handle('docker-manager:setLocalInstanceCredentials', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5296,7 +3471,7 @@ ipcMain.handle('docker-manager:setLocalInstanceCredentials', async (_event, body
   }
 });
 
-ipcMain.handle('docker-manager:clearLocalInstanceCredentials', async (_event, body) => {
+native.handle('docker-manager:clearLocalInstanceCredentials', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5306,7 +3481,7 @@ ipcMain.handle('docker-manager:clearLocalInstanceCredentials', async (_event, bo
   }
 });
 
-ipcMain.handle('docker-manager:setRemoteInstanceCredentials', async (_event, body) => {
+native.handle('docker-manager:setRemoteInstanceCredentials', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5320,7 +3495,7 @@ ipcMain.handle('docker-manager:setRemoteInstanceCredentials', async (_event, bod
   }
 });
 
-ipcMain.handle('docker-manager:clearRemoteInstanceCredentials', async (_event, body) => {
+native.handle('docker-manager:clearRemoteInstanceCredentials', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5330,7 +3505,7 @@ ipcMain.handle('docker-manager:clearRemoteInstanceCredentials', async (_event, b
   }
 });
 
-ipcMain.handle('docker-manager:deleteLocalInstance', async (_event, body) => {
+native.handle('docker-manager:deleteLocalInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5346,7 +3521,7 @@ ipcMain.handle('docker-manager:deleteLocalInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:deleteRetainedInstance', async (_event, body) => {
+native.handle('docker-manager:deleteRetainedInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5360,7 +3535,7 @@ ipcMain.handle('docker-manager:deleteRetainedInstance', async (_event, body) => 
   }
 });
 
-ipcMain.handle('docker-manager:updateToLatest', async (_event, body) => {
+native.handle('docker-manager:updateToLatest', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const dataLossAck = typeof body.dataLossAck === 'string' ? body.dataLossAck : '';
@@ -5374,7 +3549,7 @@ ipcMain.handle('docker-manager:updateToLatest', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:activate', async (_event, body) => {
+native.handle('docker-manager:activate', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tag = typeof body.tag === 'string' ? body.tag : '';
@@ -5407,7 +3582,7 @@ ipcMain.handle('docker-manager:activate', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:runCustomImage', async (_event, body) => {
+native.handle('docker-manager:runCustomImage', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const options = {
@@ -5433,30 +3608,23 @@ ipcMain.handle('docker-manager:runCustomImage', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openDeveloperProject', async (event, body) => {
+native.handle('docker-manager:openDeveloperProject', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const mode = body.mode === 'file' ? 'file' : 'folder';
-    const ownerId = event.sender.id;
-    const project = await chooseDeveloperProject(BrowserWindow.fromWebContents(event.sender), ownerId, mode);
-    if (!developerProjectCleanupOwners.has(ownerId)) {
-      developerProjectCleanupOwners.add(ownerId);
-      event.sender.once('destroyed', () => {
-        developerProjects.closeDeveloperProjects(ownerId);
-        developerProjectCleanupOwners.delete(ownerId);
-      });
-    }
+    const ownerId = PROJECT_OWNER;
+    const project = await chooseDeveloperProject(event.surface, ownerId, mode);
     return project;
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:saveDeveloperProjectFile', async (event, body) => {
+native.handle('docker-manager:saveDeveloperProjectFile', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     return await developerProjects.saveDeveloperProjectFile(
-      event.sender.id,
+      PROJECT_OWNER,
       typeof body.projectToken === 'string' ? body.projectToken : '',
       typeof body.fileName === 'string' ? body.fileName : '',
       typeof body.content === 'string' ? body.content : ''
@@ -5466,11 +3634,11 @@ ipcMain.handle('docker-manager:saveDeveloperProjectFile', async (event, body) =>
   }
 });
 
-ipcMain.handle('docker-manager:exportDeveloperFile', async (event, body) => {
+native.handle('docker-manager:exportDeveloperFile', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     return await exportDeveloperFile(
-      BrowserWindow.fromWebContents(event.sender),
+      event.surface,
       typeof body.fileName === 'string' ? body.fileName : '',
       typeof body.content === 'string' ? body.content : ''
     );
@@ -5479,13 +3647,13 @@ ipcMain.handle('docker-manager:exportDeveloperFile', async (event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:inspectDeveloperProject', async (event, body) => {
+native.handle('docker-manager:inspectDeveloperProject', async (event, body) => {
   try {
     if (!isPlainObject(body) || !['validate', 'logs'].includes(body.action)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid developer project action' });
     }
     const target = await developerProjects.developerProjectTarget(
-      event.sender.id,
+      PROJECT_OWNER,
       typeof body.projectToken === 'string' ? body.projectToken : '',
       typeof body.fileName === 'string' ? body.fileName : ''
     );
@@ -5500,13 +3668,13 @@ ipcMain.handle('docker-manager:inspectDeveloperProject', async (event, body) => 
   }
 });
 
-ipcMain.handle('docker-manager:runDeveloperProject', async (event, body) => {
+native.handle('docker-manager:runDeveloperProject', async (event, body) => {
   try {
     if (!isPlainObject(body) || !['build', 'up', 'stop', 'down'].includes(body.action)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid developer project action' });
     }
     const target = await developerProjects.developerProjectTarget(
-      event.sender.id,
+      PROJECT_OWNER,
       typeof body.projectToken === 'string' ? body.projectToken : '',
       typeof body.fileName === 'string' ? body.fileName : ''
     );
@@ -5524,7 +3692,7 @@ ipcMain.handle('docker-manager:runDeveloperProject', async (event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:activateRetainedInstance', async (_event, body) => {
+native.handle('docker-manager:activateRetainedInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5539,7 +3707,7 @@ ipcMain.handle('docker-manager:activateRetainedInstance', async (_event, body) =
   }
 });
 
-ipcMain.handle('docker-manager:cancel', async (_event, body) => {
+native.handle('docker-manager:cancel', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const opId = typeof body.opId === 'string' ? body.opId : '';
@@ -5550,9 +3718,9 @@ ipcMain.handle('docker-manager:cancel', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:getInventory', async () => {
+native.handle('docker-manager:getInventory', async () => {
   try {
-    const inventory = await dockerManager.getDockerInventory();
+    const inventory = SMOKE ? smokeState() : await dockerManager.getDockerInventory();
     return {
       ...inventory,
       hostAccess: publicHostAccessSettings(inventory?.hostAccess),
@@ -5563,7 +3731,7 @@ ipcMain.handle('docker-manager:getInventory', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:getLocalInstanceLogs', async (_event, body) => {
+native.handle('docker-manager:getLocalInstanceLogs', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5575,7 +3743,7 @@ ipcMain.handle('docker-manager:getLocalInstanceLogs', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openLocalInstanceStorageFolder', async (_event, body) => {
+native.handle('docker-manager:openLocalInstanceStorageFolder', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5586,7 +3754,7 @@ ipcMain.handle('docker-manager:openLocalInstanceStorageFolder', async (_event, b
   }
 });
 
-ipcMain.handle('docker-manager:removeVolume', async (_event, body) => {
+native.handle('docker-manager:removeVolume', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const volumeName = typeof body.volumeName === 'string' ? body.volumeName : '';
@@ -5596,7 +3764,7 @@ ipcMain.handle('docker-manager:removeVolume', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:pruneVolumes', async () => {
+native.handle('docker-manager:pruneVolumes', async () => {
   try {
     const result = await dockerManager.pruneVolumes();
     return { pruned: true, result };
@@ -5605,7 +3773,7 @@ ipcMain.handle('docker-manager:pruneVolumes', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:installDocker', async () => {
+native.handle('docker-manager:installDocker', async () => {
   try {
     return await installDockerDesktop();
   } catch (error) {
@@ -5613,7 +3781,7 @@ ipcMain.handle('docker-manager:installDocker', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:getInstanceTabs', async () => {
+native.handle('docker-manager:getInstanceTabs', async () => {
   try {
     return getInstanceTabsSnapshot();
   } catch (error) {
@@ -5621,7 +3789,7 @@ ipcMain.handle('docker-manager:getInstanceTabs', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:setInstanceTabBounds', async (_event, body) => {
+native.handle('docker-manager:setInstanceTabBounds', async (_event, body) => {
   try {
     // Bounds reporting is renderer->shell viewport telemetry. It must NOT emit
     // a tab-state event: the renderer reacts to that event by re-measuring and
@@ -5634,7 +3802,7 @@ ipcMain.handle('docker-manager:setInstanceTabBounds', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openInstanceUi', async (_event, body) => {
+native.handle('docker-manager:openInstanceUi', async (_event, body) => {
   try {
     const target = await resolveInstanceUiTarget(body);
     return await openInstanceTab(target);
@@ -5643,7 +3811,7 @@ ipcMain.handle('docker-manager:openInstanceUi', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:selectInstanceTab', async (_event, body) => {
+native.handle('docker-manager:selectInstanceTab', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     return setActiveInstanceTab(getInstanceTabIdFromRequest(body));
@@ -5652,7 +3820,7 @@ ipcMain.handle('docker-manager:selectInstanceTab', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:selectInstanceHome', async () => {
+native.handle('docker-manager:selectInstanceHome', async () => {
   try {
     return selectInstanceHome();
   } catch (error) {
@@ -5660,7 +3828,7 @@ ipcMain.handle('docker-manager:selectInstanceHome', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:reorderInstanceTabs', async (_event, body) => {
+native.handle('docker-manager:reorderInstanceTabs', async (_event, body) => {
   try {
     if (!isPlainObject(body) || !Array.isArray(body.ids)) {
       return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
@@ -5671,7 +3839,7 @@ ipcMain.handle('docker-manager:reorderInstanceTabs', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:closeInstanceTab', async (_event, body) => {
+native.handle('docker-manager:closeInstanceTab', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     return closeInstanceTab(getInstanceTabIdFromRequest(body));
@@ -5680,42 +3848,42 @@ ipcMain.handle('docker-manager:closeInstanceTab', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:reloadInstanceTab', async (_event, body) => {
+native.handle('docker-manager:reloadInstanceTab', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
-    return reloadInstanceTab(getInstanceTabIdFromRequest(body));
+    return await reloadInstanceTab(getInstanceTabIdFromRequest(body));
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:detachInstanceTab', async (_event, body) => {
+native.handle('docker-manager:detachInstanceTab', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
-    return detachInstanceTab(getInstanceTabIdFromRequest(body));
+    return await detachInstanceTab(getInstanceTabIdFromRequest(body));
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:reattachInstanceTab', async (event, body) => {
+native.handle('docker-manager:reattachInstanceTab', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tab = instanceTabs.get(getInstanceTabIdFromRequest(body));
-    if (!tab || tab.detachedWindow?.webContents !== event.sender) {
+    if (!tab?.detached || tab.id !== event.surface) {
       throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
     }
-    return reattachInstanceTab(tab.id);
+    return await reattachInstanceTab(tab.id);
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:setDetachedInstanceContentVisible', async (event, body) => {
+native.handle('docker-manager:setDetachedInstanceContentVisible', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const tab = instanceTabs.get(getInstanceTabIdFromRequest(body));
-    if (!tab || tab.detachedWindow?.webContents !== event.sender) {
+    if (!tab?.detached || tab.id !== event.surface) {
       throw createTabTargetError('INSTANCE_NOT_FOUND', 'Detached Instance tab not found.');
     }
     tab.detachedContentVisible = body.visible !== false;
@@ -5726,7 +3894,7 @@ ipcMain.handle('docker-manager:setDetachedInstanceContentVisible', async (event,
   }
 });
 
-ipcMain.handle('docker-manager:openUi', async () => {
+native.handle('docker-manager:openUi', async () => {
   try {
     const target = await resolveInstanceUiTarget({ kind: 'local' });
     return await openInstanceTab(target);
@@ -5735,7 +3903,7 @@ ipcMain.handle('docker-manager:openUi', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:openContainerUi', async (_event, body) => {
+native.handle('docker-manager:openContainerUi', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
@@ -5746,7 +3914,7 @@ ipcMain.handle('docker-manager:openContainerUi', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openRemoteInstance', async (_event, body) => {
+native.handle('docker-manager:openRemoteInstance', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5757,7 +3925,7 @@ ipcMain.handle('docker-manager:openRemoteInstance', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openHomepage', async () => {
+native.handle('docker-manager:openHomepage', async () => {
   try {
     return await openPublicResourceLink('apiDashboard');
   } catch (error) {
@@ -5765,7 +3933,7 @@ ipcMain.handle('docker-manager:openHomepage', async () => {
   }
 });
 
-ipcMain.handle('docker-manager:openResourceLink', async (_event, body) => {
+native.handle('docker-manager:openResourceLink', async (_event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const id = typeof body.id === 'string' ? body.id : '';
@@ -5775,123 +3943,45 @@ ipcMain.handle('docker-manager:openResourceLink', async (_event, body) => {
   }
 });
 
-ipcMain.handle('docker-manager:openCliTerminal', async (event, body) => {
+native.handle('docker-manager:openCliTerminal', async (event, body) => {
   try {
     if (!isPlainObject(body)) return dockerManager.toErrorResponse({ code: 'INVALID_INPUT', message: 'Invalid request' });
     const kind = typeof body.kind === 'string' ? body.kind : '';
     const host = typeof body.host === 'string' ? body.host : '';
     const containerId = typeof body.containerId === 'string' ? body.containerId : '';
     const instanceId = typeof body.instanceId === 'string' ? body.instanceId : '';
-    const ownerWindow = BrowserWindow.fromWebContents(event.sender);
+    const ownerWindow = event.surface;
     return await openA0CliTerminal(host, ownerWindow, { kind, containerId, instanceId });
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-ipcMain.handle('docker-manager:installCli', async () => {
-  const tabs = Array.from(instanceTabs.values());
+native.handle('docker-manager:installCli', async () => {
+  let resume;
   try {
-    hostGatewaySupervisor.stopAll('cli_update', { preserveSuppression: true });
-    if (hostGatewaySupervisor.pendingStopCount()) {
-      await hostGatewaySupervisor.waitForStopped(8500);
-    }
+    resume = await pauseHostGatewaysForCli({ retryMissing: true });
     const cli = await ensureA0CliInstalled({ force: true });
     return { installed: true, command: cli ? 'a0' : '' };
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   } finally {
-    for (const tab of tabs) void restartHostGatewayForTab(tab);
+    resume?.();
   }
 });
 
-ipcMain.handle('docker-manager:openDockerLoginTerminal', async () => {
+native.handle('docker-manager:openDockerLoginTerminal', async () => {
   try {
-    return openDockerLoginTerminal();
+    return await openDockerLoginTerminal();
   } catch (error) {
     return dockerManager.toErrorResponse(error);
   }
 });
 
-// ---------------------------------------------------------------------------
-// Custom protocol: a0app://
-// Serves app content from disk so that fetch(), new URL(), and module imports
-// work naturally (as if served by a web server). This stays in the shell layer
-// and is NOT part of the A0 UI core.
-// ---------------------------------------------------------------------------
-protocol.registerSchemesAsPrivileged([{
-  scheme: 'a0app',
-  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
-}]);
 
-app.on('session-created', trustInstanceCertificates);
-
-app.on('web-contents-created', (_event, webContents) => {
-  webContents.on('before-input-event', (event, input) => {
-    const tab = webContents === mainWindow?.webContents
-      ? instanceTabs.get(activeInstanceTabId)
-      : findInstanceTabByWebContents(instanceTabs, webContents);
-    const attachedSurface = webContents === mainWindow?.webContents
-      || (tab && !tab.detached && tab.id === activeInstanceTabId);
-    const zoomDelta = instanceTabZoomDelta(input);
-    const instanceVisible = tab && !(tab.loading && !tab.canReload) && (tab.detached
-      ? tab.detachedContentVisible !== false
-      : tab.id === activeInstanceTabId && instanceTabBounds);
-    if (zoomDelta !== null && instanceVisible && !tab.view.webContents.isDestroyed()) {
-      event.preventDefault();
-      const contents = tab.view.webContents;
-      contents.setZoomLevel(zoomDelta === 0 ? 0 : contents.getZoomLevel() + zoomDelta);
-      return;
-    }
-    if (attachedSurface && (!activeInstanceTabId || instanceTabBounds)) {
-      const target = instanceTabShortcutTarget(input, instanceTabs, activeInstanceTabId);
-      if (target !== null) {
-        event.preventDefault();
-        if (target) setActiveInstanceTab(target);
-        else selectInstanceHome();
-        const selectedContents = target ? instanceTabs.get(target).view.webContents : mainWindow.webContents;
-        selectedContents.focus();
-        return;
-      }
-    }
-    if (!isInstanceTabReloadShortcut(input)) return;
-    if (!tab) return;
-    event.preventDefault();
-    reloadInstanceWebContents(tab.view?.webContents);
-  });
-});
-
-// App lifecycle
-app.whenReady().then(async () => {
-  trustInstanceCertificates(electronSession.defaultSession);
-  // Awaited: a restored Instance tab may start loading right after this.
-  await loadCertificateTrust();
-  // Register the a0app:// protocol handler (must be inside whenReady).
-  protocol.handle('a0app', (request) => {
-    const url = new URL(request.url);
-    const contentRoot = USING_LOCAL_CONTENT
-      ? path.join(LOCAL_REPO_DIR, 'app')
-      : CONTENT_DIR;
-    const relativePath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
-    const filePath = path.join(contentRoot, relativePath);
-
-    // Path traversal protection
-    const normalizedRoot = path.resolve(contentRoot);
-    const normalizedFile = path.resolve(filePath);
-    if (!normalizedFile.startsWith(normalizedRoot)) {
-      console.log(`[a0app] BLOCKED (traversal): ${request.url} -> ${normalizedFile}`);
-      return new Response('Forbidden', { status: 403 });
-    }
-
-    const fileUrl = pathToFileURL(normalizedFile).toString();
-    console.log(`[a0app] ${request.url} -> ${fileUrl}`);
-    return net.fetch(fileUrl);
-  });
+function initTag() {
   const a0TagOverlay = new A0TagOverlay({
-    BrowserWindow,
-    screen,
-    clipboard,
-    Notification,
+    native,
     getMicrophoneStatus: () => a0TagController?.getComposerMicrophoneStatus?.(),
     startMicrophone: () => a0TagController?.startComposerMicrophone?.(),
     cancelMicrophone: () => a0TagController?.cancelComposerMicrophone?.(),
@@ -5905,9 +3995,9 @@ app.whenReady().then(async () => {
     request: (instanceKey, payload, options) => requestA0TagGateway(instanceKey, payload, options),
     resolveLaunch: (instanceKey) => resolveA0TagLaunch(instanceKey),
     microphoneStatus: (instanceKey) => a0TagMicrophoneStatus(instanceKey),
-    transcribeMicrophone: (instanceKey) => transcribeA0TagMicrophone(instanceKey),
+    transcribeMicrophone: transcribeA0TagMicrophone,
     cancelMicrophone: (instanceKey) => cancelA0TagInstanceMicrophone(instanceKey),
-    globalShortcut,
+    native,
     registerFallback: () => gnomeA0TagShortcut.register(),
     unregisterFallback: () => gnomeA0TagShortcut.unregister(),
     overlay: a0TagOverlay,
@@ -5916,78 +4006,119 @@ app.whenReady().then(async () => {
   if (process.platform === 'linux') {
     process.on('SIGUSR2', () => { void a0TagController?.invoke?.(); });
   }
-  await a0TagController.sync().catch((error) => {
-    console.warn('[a0-tag] unable to initialize', error?.message || error);
+  void a0TagController.sync().catch(() => console.warn('[a0-tag] Unable to initialize.'));
+}
+
+async function start() {
+  if (!SMOKE) {
+    try {
+      const { time, resumeArg } = JSON.parse(await fs.readFile(RESUME_FILE, 'utf8'));
+      await fs.unlink(RESUME_FILE);
+      if (Date.now() >= time && Date.now() - time < 120000) {
+        pendingComputerUseResume = computerUseResumeIdentity([resumeArg]);
+      }
+    } catch { /* Ordinary launch. */ }
+    initTag();
+    void ensureA0CliInstalled().catch(() => console.warn('[a0-cli] Automatic maintenance failed.'));
+  }
+  // One bounded lookup supplies both version checks. Local development and
+  // the smoke fixture never request a release.
+  const latest = PACKAGED && !SMOKE ? getRelease(GITHUB_REPO, '', false) : undefined;
+  const check = updater?.check({ latest });
+  content = await resolveContent({
+    localRepo: LOCAL_REPO_DIR, repo: GITHUB_REPO, version: APP_VERSION,
+    userDataPath: USER_DATA_DIR, scratch: process.env.A0_LAUNCHER_SCRATCH_DIR, latest
   });
-  await cleanupStaleLauncherUpdaterArtifacts();
-  configureLauncherAutoUpdate();
-  void ensureA0CliInstalled().catch((error) => {
-    console.warn('[a0-cli] automatic install or update failed', error?.message || error);
-  });
-  await createWindow();
-
-  const launcherUpdateCheck = checkForLauncherUpdates({ userInitiated: false });
-
-  // Initialize content
-  const success = await initializeAppContent();
-
-  if (success) {
-    await launcherUpdateCheck;
-    contentInitialized = true;
-    if (shouldHoldStartupForLauncherUpdate()) {
-      return;
-    }
+  await check;
+  if (launcherUpdate.state === 'update-available') {
+    publishLauncherUpdate(launcherUpdate);
+  } else {
     await continueToAppContent();
   }
-});
+}
 
-app.on('window-all-closed', () => {
-  app.quit();
-});
-
-app.on('before-quit', (event) => {
+async function shutdown() {
+  closing = true;
   a0TagController?.dispose?.();
-  if (hostGatewayQuitPending) return;
+  developerProjects.closeDeveloperProjects(PROJECT_OWNER);
+  cleanupInstanceTabs();
   hostGatewaySupervisor.stopAll('app_quit');
-  if (!hostGatewaySupervisor.pendingStopCount()) return;
-  hostGatewayQuitPending = true;
-  event.preventDefault();
-  void hostGatewaySupervisor.waitForStopped(8500).finally(() => app.quit());
-});
+  if (hostGatewaySupervisor.pendingStopCount()) await hostGatewaySupervisor.waitForStopped(8500);
+}
 
-app.on('activate', async () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    await createWindow();
+const startupActions = new Set([
+  'check-launcher-update', 'download-launcher-update', 'install-launcher-update', 'continue-after-launcher-update'
+]);
 
-    if (contentInitialized) {
-      // Content already initialized - load directly without update check
-      // Verify content still exists before loading
-      const hasContent = await checkExistingContent();
-      if (hasContent) {
-        if (!shouldHoldStartupForLauncherUpdate()) {
-          await continueToAppContent();
-        }
-      } else {
-        // Content was deleted - reinitialize
-        contentInitialized = false;
-        const success = await initializeAppContent();
-        if (success) {
-          contentInitialized = true;
-          if (!shouldHoldStartupForLauncherUpdate()) {
-            await continueToAppContent();
-          }
-        }
-      }
-    } else {
-      // First activation or previous init failed - run full initialization
-      const success = await initializeAppContent();
-
-      if (success) {
-        contentInitialized = true;
-        if (!shouldHoldStartupForLauncherUpdate()) {
-          await continueToAppContent();
-        }
-      }
-    }
+function authorize(surface, action, body) {
+  if (closing) return false;
+  if (SMOKE && !smokeAction(action, body)) return false;
+  if (surface === 'startup') return !showingApp && startupActions.has(action);
+  if (!showingApp) return false;
+  // native.start checks the registered handler map first. No renderer can
+  // reach private native/worker messages or impersonate another window.
+  if (surface === 'main') return true;
+  const tab = instanceTabs.get(surface);
+  if (!tab || !(tab.detached || tab.detaching)) return false;
+  switch (action) {
+    case 'launcher-shortcut':
+    case 'docker-manager:getInstanceTabs':
+    case 'docker-manager:chooseInstanceIcon':
+    case 'docker-manager:chooseHostAccessFolder':
+      return true;
+    case 'docker-manager:retryHostGateway':
+    case 'docker-manager:hostGatewayCommand':
+    case 'docker-manager:setInstanceHostAccess':
+      return body?.tabId === surface;
+    case 'docker-manager:reattachInstanceTab':
+    case 'docker-manager:reloadInstanceTab':
+    case 'docker-manager:setDetachedInstanceContentVisible':
+      return getInstanceTabIdFromRequest(body) === surface;
+    case 'docker-manager:setRemoteInstanceAppearance':
+      return tab.kind === 'remote' && body?.id === tab.instanceId;
+    case 'docker-manager:setLocalInstanceAppearance':
+      return tab.kind === 'local' && !!tab.containerId && body?.containerId === tab.containerId;
+    default:
+      return SMOKE && action === 'smoke.report';
   }
+}
+
+// Only enabled by the host's --smoke-test mode with an ephemeral profile.
+// Never let synthetic UI actions mutate the user's Docker state or invoke CLI.
+function smokeAction(action, body) {
+  if (action === 'docker-manager:openInstanceUi') return body?.kind === 'remote';
+  return [
+    'get-app-version', 'get-content-version', 'get-shell-icon-data-url',
+    'docker-manager:getState', 'docker-manager:getInventory', 'docker-manager:refresh',
+    'docker-manager:getInstanceTabs', 'docker-manager:setInstanceTabBounds',
+    'docker-manager:selectInstanceTab', 'docker-manager:selectInstanceHome',
+    'docker-manager:closeInstanceTab', 'docker-manager:detachInstanceTab',
+    'docker-manager:reattachInstanceTab', 'docker-manager:reloadInstanceTab',
+    'docker-manager:setDetachedInstanceContentVisible', 'docker-manager:reorderInstanceTabs',
+    'launcher-shortcut', 'smoke.report'
+  ].includes(action);
+}
+
+function smokeState() {
+  const url = process.env.A0_LAUNCHER_SMOKE_URL;
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(url)) throw new Error('Missing test server.');
+  return {
+    onboarding: 'complete',
+    dockerAvailable: false,
+    remoteInstances: [{ id: 'fixture', name: 'Rune fixture', url, health: { status: 'online' } }],
+    versions: [], containers: [], retainedInstances: [], backgroundOperations: []
+  };
+}
+
+if (SMOKE) {
+  native.handle('smoke.report', ({ surface }, body) => {
+    console.error('[smoke]', surface, String(body?.step || '').slice(0, 320));
+    if (typeof body?.ok === 'boolean') native.post('smoke.finish', { ok: body.ok && surface === 'main' });
+  });
+}
+
+native.start({ authorize, shutdown });
+void start().catch(error => {
+  if (SMOKE) console.error(error);
+  native.post('startup.error', { message: 'Launcher could not initialize. Check the installation and try again.' });
 });

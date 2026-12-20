@@ -1,29 +1,57 @@
+'use strict';
+
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
+const path = require('node:path');
+const { once } = require('node:events');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 
-const mainSource = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-const loadingSource = fs.readFileSync(path.join(__dirname, 'loading.html'), 'utf8');
-const rendererSource = fs.readFileSync(path.join(__dirname, '..', 'app', 'docker_manager.js'), 'utf8');
-
-test('startup keeps splash timing bounded and remote freshness off the critical path', () => {
-  const entryMs = Number(mainSource.match(/SPLASH_ENTRY_ANIMATION_MS = (\d+)/)?.[1]);
-  const exitMs = Number(mainSource.match(/SPLASH_EXIT_ANIMATION_MS = (\d+)/)?.[1]);
-  assert.equal(loadingSource.includes(`splash-open ${entryMs}ms`), true);
-  assert.equal(loadingSource.includes(`splash-close ${exitMs}ms`), true);
-  assert.ok(entryMs + exitMs <= 750);
-
-  const lifecycle = mainSource.slice(mainSource.indexOf('app.whenReady()'), mainSource.indexOf("app.on('window-all-closed'"));
-  assert.doesNotMatch(lifecycle, /setTimeout|delayMs/);
-  assert.match(lifecycle, /await createWindow\(\)/);
-  assert.match(rendererSource, /await refresh\(\{ forceRefresh: false \}\)/);
-  assert.match(rendererSource, /!Number\.isFinite\(initialSyncMs\) \|\| initialSyncMs < refreshStartedAt/);
-  assert.match(rendererSource, /dockerManagerAPI\?\.refresh\?\.\(\{ forceRefresh: true \}\)/);
-});
-
-test('available launcher update shows actions without redundant status copy', () => {
-  assert.match(loadingSource, /statusEl\.hidden = state === 'update-available'/);
-  assert.match(loadingSource, /body\.requires-action \.status:not\(\[hidden\]\)/);
-  assert.equal(loadingSource.match(/statusEl\.hidden = false/g)?.length, 2);
+test('the real worker opens local content, scopes calls by window and shuts down on EOF', {
+  timeout: 15000
+}, async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'rune-service-'));
+  const root = path.resolve(__dirname, '..');
+  const child = spawn(process.execPath, [path.join(__dirname, 'main.js')], {
+    cwd: profile,
+    env: {
+      ...process.env,
+      A0_LAUNCHER_DATA_DIR: profile,
+      A0_LAUNCHER_LOCAL_REPO: root,
+      A0_LAUNCHER_PACKAGED: '1',
+      A0_LAUNCHER_SMOKE: '1',
+      A0_LAUNCHER_SMOKE_URL: 'http://127.0.0.1:1/'
+    },
+    stdio: ['pipe', 'pipe', 'inherit']
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode == null) child.kill();
+    await closed;
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const read = async () => JSON.parse((await lines.next()).value);
+  const send = msg => child.stdin.write(JSON.stringify(msg) + '\n');
+  const open = await read();
+  assert.equal(open.type, 'native');
+  assert.equal(open.action, 'startup.open');
+  assert.equal(open.payload.root, path.join(root, 'app'));
+  send({ type: 'result', id: open.id, payload: true });
+  for (const [surface, action] of [
+    ['main', 'credentialRead'], ['main', 'openPath'], ['main', 'applyUpdate'],
+    ['startup', 'docker-manager:getState'], ['instance-tab-99', 'docker-manager:getState']
+  ]) {
+    send({ type: 'invoke', id: 2, surface, action });
+    assert.match((await read()).error, /unavailable/);
+  }
+  send({ type: 'invoke', id: 3, surface: 'main', action: 'docker-manager:refresh' });
+  const reply = await read();
+  assert.equal(reply.id, 3);
+  assert.equal(reply.payload.remoteInstances[0].name, 'Rune fixture');
+  assert.deepEqual(await fs.readdir(profile), []);
+  child.stdin.end();
+  assert.deepEqual(await closed, [0, null]);
 });

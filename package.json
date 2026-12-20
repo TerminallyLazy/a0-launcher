@@ -2,20 +2,19 @@
   "name": "a0-launcher",
   "version": "1.11",
   "description": "Agent Zero Launcher - Desktop application shell",
-  "main": "shell/main.js",
   "scripts": {
     "prestart": "node scripts/write-build-info.js",
-    "start": "electron-forge start",
-    "prepackage": "node scripts/write-build-info.js",
-    "package": "electron-forge package",
-    "premake": "node scripts/write-build-info.js",
-    "make": "electron-forge make",
-    "premake:mac": "node scripts/write-build-info.js",
-    "make:mac": "electron-forge make --platform darwin",
-    "premake:win": "node scripts/write-build-info.js",
-    "make:win": "electron-forge make --platform win32",
-    "premake:linux": "node scripts/write-build-info.js",
-    "make:linux": "electron-forge make --platform linux",
+    "start": "cargo run --locked --bin a0-launcher --",
+    "dev": "rune dev",
+    "check": "rune check",
+    "test": "node --test \"app/**/*.test.mjs\" \"shell/**/*.test.js\" \"shell/**/*.test.mjs\" \"packaging/**/*.test.js\"",
+    "test:native": "cargo test --locked",
+    "test:smoke": "node scripts/smoke.js",
+    "package": "npm run desktop:dir",
+    "make": "npm run desktop:dist",
+    "make:mac": "npm run desktop:dist:mac",
+    "make:win": "npm run desktop:dist:win",
+    "make:linux": "npm run desktop:dist:linux",
     "predesktop:dist": "node scripts/write-build-info.js",
     "desktop:dist": "node packaging/scripts/host-package.js",
     "predesktop:dist:mac": "node scripts/write-build-info.js",
@@ -29,72 +28,23 @@
   },
   "author": "Agent Zero Team",
   "license": "MIT",
-  "devDependencies": {
-    "@electron-forge/cli": "^7.6.0",
-    "@electron-forge/maker-deb": "^7.6.0",
-    "@electron-forge/maker-dmg": "^7.6.0",
-    "@electron-forge/maker-squirrel": "^7.6.0",
-    "@electron-forge/maker-zip": "^7.6.0",
-    "electron": "^42.5.1"
-  },
   "dependencies": {
     "dockerode": "^4.0.9",
-    "electron-squirrel-startup": "^1.0.1",
-    "electron-updater": "^6.8.9",
     "semver": "^7.7.3",
     "tar-stream": "^2.2.0",
     "yauzl": "^2.10.0"
   },
   "build": {
     "appId": "ai.agent0.launcher",
-    "artifactName": "a0-launcher-${version}.${ext}",
     "productName": "Agent Zero Launcher",
-    "npmRebuild": false,
     "publish": {
       "provider": "github",
-      "owner": "agent0ai",
+      "owner": "TerminallyLazy",
       "repo": "a0-launcher",
       "releaseType": "release"
-    },
-    "files": [
-      "app/**/*",
-      "shell/**/*",
-      "package.json"
-    ],
-    "directories": {
-      "app": ".",
-      "buildResources": "shell/assets"
-    },
-    "mac": {
-      "icon": "shell/assets/icon.icns",
-      "category": "public.app-category.developer-tools",
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "hardenedRuntime": true,
-      "entitlements": "shell/assets/entitlements.mac.plist",
-      "entitlementsInherit": "shell/assets/entitlements.mac.plist"
-    },
-    "win": {
-      "icon": "shell/assets/icon.ico",
-      "target": [
-        "nsis"
-      ]
-    },
-    "linux": {
-      "icon": "shell/assets/icon.png",
-      "category": "Development",
-      "maintainer": "Agent Zero Team",
-      "target": [
-        "AppImage"
-      ]
-    },
-    "nsis": {
-      "guid": "d7397e9a-6c3d-45ea-afc5-f4a979358e62",
-      "include": "packaging/platforms/windows/installer.nsh",
-      "deleteAppDataOnUninstall": true,
-      "createDesktopShortcut": "always"
     }
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
