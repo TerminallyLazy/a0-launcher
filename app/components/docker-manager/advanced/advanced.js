@@ -1,5 +1,5 @@
 import { defaultInstanceName } from "../instance-defaults.js";
-import { byId, compactText } from "../component-utils.js";
+import { byId, compactText, confirmAction } from "../component-utils.js";
 
 const DEFAULT_IMAGE = "agent0ai/agent-zero";
 const DEFAULT_TAG = "latest";
@@ -14,6 +14,7 @@ let editorRetryTimer = 0;
 let activeFileName = "";
 let lastDeveloperProgressKey = "";
 let project = { token: "", name: "", files: [], warnings: [] };
+let projectDirty = false;
 
 function fmtBytes(bytes) {
   if (bytes === null || bytes === undefined || bytes === "" || !Number.isFinite(Number(bytes))) return "Unknown";
@@ -427,6 +428,11 @@ function loadProject(result) {
 }
 
 function updateActionState() {
+  const dirty = project.files.some(fileIsDirty);
+  if (dirty !== projectDirty) {
+    projectDirty = dirty;
+    window.dispatchEvent(new CustomEvent("dm:project-dirty", { detail: dirty }));
+  }
   const operationRunning = lastState?.progress?.status === "running";
   const file = activeFile();
   const compose = composeFile();
@@ -453,7 +459,12 @@ function updateActionState() {
 }
 
 async function openDeveloperProject(mode = "folder") {
-  if (hasDirtyFiles() && !window.confirm("Discard unsaved Docker project changes?")) return false;
+  if (hasDirtyFiles() && !(await confirmAction({
+    title: "Discard unsaved Docker project changes?",
+    description: "Opening another project will discard all unsaved edits in this workspace.",
+    action: "Discard",
+    destructive: true
+  }))) return false;
   const result = await window.dockerManagerActions?.openDeveloperProject?.(mode);
   if (!result || result.canceled) return false;
   loadProject(result);
@@ -477,16 +488,17 @@ async function saveDeveloperFile(file) {
   if (!project.token || !file) return false;
   if (file.name === activeFileName) syncActiveFileFromEditor();
   if (!fileIsDirty(file)) return true;
+  const content = file.content;
   const result = await window.dockerManagerActions?.saveDeveloperProjectFile?.({
     projectToken: project.token,
     fileName: file.name,
-    content: file.content
+    content
   });
-  if (!result) return false;
-  file.savedContent = file.content;
+  if (!result || !project.files.includes(file)) return false;
+  file.savedContent = content;
   renderFileTabs();
   updateActionState();
-  return true;
+  return !fileIsDirty(file);
 }
 
 async function saveActiveDeveloperFile() {
@@ -537,20 +549,34 @@ async function inspectDeveloperProject(action) {
 
 function confirmDeveloperAction(action) {
   if (action === "build") {
-    return window.confirm(`Build ${project.name}? Dockerfiles can run commands and send this project folder to the selected Docker runtime.`);
+    return confirmAction({
+      title: `Build ${project.name}?`,
+      description: "Dockerfiles can run commands and send this project folder to the selected Docker runtime.",
+      action: "Build"
+    });
   }
   if (action === "up") {
-    return window.confirm(`Start ${project.name}? Compose can access host paths and use the permissions declared in the project.`);
+    return confirmAction({
+      title: `Start ${project.name}?`,
+      description: "Compose can access host paths and use the permissions declared in the project.",
+      action: "Start"
+    });
   }
   if (action === "down") {
-    return window.confirm(`Take ${project.name} down? Project containers and networks will be removed. Storage volumes are kept.`);
+    return confirmAction({
+      title: `Take ${project.name} down?`,
+      description: "Project containers and networks will be removed. Storage volumes are kept.",
+      action: "Take down",
+      destructive: true
+    });
   }
-  return true;
+  return action === "stop";
 }
 
 async function runDeveloperProject(action) {
   const file = actionFile(action);
-  if (!file || !confirmDeveloperAction(action) || !(await saveDirtyDeveloperFiles())) return;
+  if (!file || !(await confirmDeveloperAction(action)) || !project.files.includes(file)) return;
+  if (!(await saveDirtyDeveloperFiles()) || !project.files.includes(file)) return;
   const result = await window.dockerManagerActions?.runDeveloperProject?.({
     projectToken: project.token,
     fileName: file.name,
@@ -793,7 +819,12 @@ function renderVolumes(state) {
     remove.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">delete</span><span>Remove</span>';
     remove.addEventListener("click", async () => {
       const name = volume?.name || "";
-      if (!name || !window.confirm(`Remove volume ${name}?`)) return;
+      if (!name || !(await confirmAction({
+        title: `Remove storage volume ${name}?`,
+        description: "This permanently deletes the data in this volume.",
+        action: "Remove",
+        destructive: true
+      }))) return;
       await window.dockerManagerActions?.removeVolume?.(name);
     });
     actions.appendChild(remove);
@@ -861,7 +892,12 @@ function bind() {
   byId("downDeveloperProjectBtn")?.addEventListener("click", () => { void runDeveloperProject("down"); });
   byId("runCustomImageBtn")?.addEventListener("click", runCustomImage);
   byId("advancedPruneVolumesBtn")?.addEventListener("click", async () => {
-    if (!window.confirm("Clear unused Docker volumes?")) return;
+    if (!(await confirmAction({
+      title: "Clear unused storage volumes?",
+      description: "Data in any removed volume is permanently deleted.",
+      action: "Clear unused",
+      destructive: true
+    }))) return;
     await window.dockerManagerActions?.pruneVolumes?.();
   });
   window.addEventListener("resize", () => developerEditor?.resize?.());

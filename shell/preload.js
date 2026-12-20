@@ -52,6 +52,13 @@
   });
 
   const detachedId = new URLSearchParams(location.search).get('tabId');
+  if (!detachedId) {
+    window.addEventListener('dm:project-dirty', ({ detail }) => {
+      if (typeof detail === 'boolean') {
+        void invoke('developer-project-dirty', detail).catch(() => {});
+      }
+    });
+  }
   let tabs = [];
   let visible = !!detachedId;
   function rememberTabs(snapshot) {
@@ -61,6 +68,7 @@
   on('docker-manager:instanceTabs', (_, snapshot) => rememberTabs(snapshot));
   window.addEventListener('keydown', (event) => {
     if (!event.isTrusted || event.altKey || event.isComposing || event.defaultPrevented) return;
+    if (!detachedId && document.getElementById('dmConfirmDialog')) return;
     const { key, code, ctrlKey: control, metaKey: meta, shiftKey: shift } = event;
     const tab = tabs.find(t => detachedId ? t.id === detachedId : t.active && !t.detached);
     const command = platform === 'darwin' ? meta && !control : control && !meta;
@@ -123,6 +131,7 @@
       }
     },
     getAppVersion: () => invoke('get-app-version'),
+    getLauncherUpdateStatus: () => invoke('get-launcher-update-status'),
     getContentVersion: () => invoke('get-content-version'),
     getShellIconDataUrl: () => invoke('get-shell-icon-data-url'),
     onLauncherUpdateAvailable: (callback) => {

@@ -1,7 +1,7 @@
 import { createVersionVisual } from "../card-visuals.js";
 import { defaultInstanceName } from "../instance-defaults.js";
 import { openRunInstanceDialog } from "../run-instance-dialog.js";
-import { byId } from "../component-utils.js";
+import { byId, confirmAction } from "../component-utils.js";
 import { compareReleaseTags, compareVisibleChannels, isLatestEntry, isVisibleChannelEntry, isTestingEntry, normalizeDate, parseReleaseTagParts } from "../release-entries.js";
 
 function fmtDate(v) {
@@ -258,9 +258,12 @@ function canRemoveEntry(entry) {
 
 function confirmRemoveInstall(entry) {
   const label = entry?.title || entry?.tag || "this version";
-  return window.confirm(
-    `Remove ${label} from Versions?\n\nDocker will refuse if any Instance still uses this image. Delete those Instances first, then remove the version.`
-  );
+  return confirmAction({
+    title: `Remove ${label} from Versions?`,
+    description: "Docker will refuse to remove this image if any Instance still uses it.",
+    action: "Remove",
+    destructive: true
+  });
 }
 
 function isAwaitingFirstInventory(state, entries) {
@@ -381,8 +384,8 @@ function renderEntryCard(entry, state, entries) {
     removeBtn.title = "Remove version";
     removeBtn.setAttribute("aria-label", `Remove ${entry.title || entry.tag} version`);
     removeBtn.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">delete</span>';
-    removeBtn.addEventListener("click", () => {
-      if (!confirmRemoveInstall(entry)) return;
+    removeBtn.addEventListener("click", async () => {
+      if (!(await confirmRemoveInstall(entry))) return;
       window.dockerManagerActions?.removeInstalledImage?.(entry.tag);
     });
     actions.appendChild(removeBtn);

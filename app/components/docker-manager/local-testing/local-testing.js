@@ -5,7 +5,7 @@ import {
   createLocalInstanceButtonModel,
   openCreateLocalInstanceDialog
 } from "../run-instance-dialog.js";
-import { byId, closeDialog, escapeHtml } from "../component-utils.js";
+import { byId, closeDialog, confirmAction, escapeHtml } from "../component-utils.js";
 import { progressPresentedAsToast } from "../progress-eta.js";
 import { isVisibleChannelEntry } from "../release-entries.js";
 
@@ -702,6 +702,7 @@ function menuButton(icon, label, onSelect, options = {}) {
     event.stopPropagation();
     closeCardMenus();
     if (button.disabled) return;
+    button.closest(".dm-card-menu")?.querySelector(".dm-card-menu-trigger")?.focus({ preventScroll: true });
     await onSelect?.();
   });
   return button;
@@ -1588,14 +1589,22 @@ function renderDockerInstance(list, c, state) {
       title: "Save an Agent Zero backup zip from this instance"
     }),
     menuButton("upload_file", "Restore /a0/usr", async () => {
-      if (!window.confirm(`Restore a backup into ${displayName}?\n\nThis writes files into /a0/usr and can overwrite existing files. Restart Agent Zero afterward so restored settings fully load.`)) return;
+      if (!(await confirmAction({
+        title: `Restore a backup into ${displayName}?`,
+        description: "Restoring a backup can overwrite files in /a0/usr. Restart Agent Zero afterward to load the restored settings.",
+        action: "Choose backup"
+      }))) return;
       await window.dockerManagerActions?.restoreLocalInstance?.(containerId);
     }, {
       disabled: !containerId || operationRunning || containerOperationRunning,
       title: "Restore an Agent Zero backup zip into this instance"
     }),
     workspaceMigrationAvailable(c) ? menuButton("drive_file_move", "Persist a0/usr data", async () => {
-      if (!window.confirm(`Create persistent /a0/usr storage for ${displayName}?\n\nThe source container will be paused and resumed during the snapshot. Any running AI work stops and must be resumed manually.\n\nThe existing container will be kept until the persistent replacement starts successfully.`)) return;
+      if (!(await confirmAction({
+        title: `Create persistent /a0/usr storage for ${displayName}?`,
+        description: "The source container will pause during the snapshot and resume afterward. Any running AI work stops and must be resumed manually. The existing container stays until the persistent replacement starts successfully.",
+        action: "Create storage"
+      }))) return;
       await window.dockerManagerActions?.migrateLocalInstanceStorage?.(containerId);
     }, {
       disabled: !containerId || operationRunning || containerOperationRunning,

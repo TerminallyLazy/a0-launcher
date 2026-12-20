@@ -169,3 +169,21 @@ test('programmatic navigation requests use the same tab path', () => {
     source: 'test'
   });
 });
+
+test('a webview without session storage opens Instances and still handles sidebar clicks', async () => {
+  const original = globalThis.sessionStorage;
+  try {
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get() { throw new DOMException('Storage disabled', 'SecurityError'); }
+    });
+    document.readyState = 'complete';
+    await import('./sidebar.js?storage-disabled');
+    assert.equal(dom.panels[0].classList.contains('active'), true);
+    dom.navItems[1].dispatchEvent({ type: 'click' });
+    assert.equal(dom.panels[1].classList.contains('active'), true);
+  } finally {
+    document.readyState = 'loading';
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, writable: true, value: original });
+  }
+});

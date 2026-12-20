@@ -220,7 +220,7 @@ function snapshot() {
     stateLoaded: !!store.stateLoaded,
     onboarding: store.onboarding,
     banner: store.banner || { type: "", message: "" },
-    meta: store.meta || { appVersion: "", contentVersion: "" },
+    meta: store.meta || { appVersion: "", contentVersion: "", launcherUpdate: null },
     dockerAvailable: !!store.dockerAvailable,
     uiUrl: store.uiUrl || "",
     error: store.error || "",
@@ -568,6 +568,41 @@ async function loadMeta() {
     store.meta.appVersion = v || "";
   } catch {
     store.meta.appVersion = "";
+  }
+
+  const api = window.launcherAPI;
+  if (!api?.getLauncherUpdateStatus) return;
+  api.onLauncherUpdateStatus((update) => {
+    const editor = document.getElementById("advancedPanelDeveloper");
+    if (editor) editor.inert = update.state === "installing";
+    store.meta.launcherUpdate = update;
+    emitState();
+    if (update.state === "error") window.toastFrontendError(update.message, "Launcher update");
+    if (update.state === "up-to-date" || update.state === "update-available") {
+      window.toastFrontendInfo(update.message, "Launcher update");
+    }
+  });
+  try {
+    // Continue can open this document mid-download. A live event takes
+    // precedence over the snapshot if it arrives while the read is pending.
+    const initial = await api.getLauncherUpdateStatus();
+    if (!store.meta.launcherUpdate) {
+      store.meta.launcherUpdate = initial;
+      // A requested download may have failed during Continue. Keep ordinary
+      // offline startup quiet when no release was selected.
+      if (initial?.state === "error" && initial.version) window.toastFrontendError(initial.message, "Launcher update");
+    }
+  } catch {
+    // Later status events can still populate the header.
+  }
+}
+
+async function runLauncherUpdate(action) {
+  try {
+    const result = await action();
+    if (result?.blocked) window.toastFrontendError(result.message, "Launcher update");
+  } catch {
+    window.toastFrontendError("Could not reach the Launcher updater.", "Launcher update");
   }
 }
 
@@ -2038,6 +2073,9 @@ function initInstanceTabBoundsObserver() {
 
 window.dockerManagerActions = {
   refresh,
+  checkLauncherUpdate: () => runLauncherUpdate(window.launcherAPI.checkLauncherUpdate),
+  downloadLauncherUpdate: () => runLauncherUpdate(window.launcherAPI.downloadLauncherUpdate),
+  installLauncherUpdate: () => runLauncherUpdate(window.launcherAPI.installLauncherUpdate),
   openUi,
   openHomepage,
   openResourceLink,

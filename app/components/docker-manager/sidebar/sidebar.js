@@ -12,13 +12,20 @@ function validTab(tab) {
 }
 
 function getActiveTab() {
-  const tab = sessionStorage.getItem(STORAGE_KEY) || DEFAULT_TAB;
-  return validTab(tab);
+  try {
+    return validTab(sessionStorage.getItem(STORAGE_KEY));
+  } catch {
+    return DEFAULT_TAB;
+  }
 }
 
 function setActiveTab(tab) {
   const activeTab = validTab(tab);
-  sessionStorage.setItem(STORAGE_KEY, activeTab);
+  try {
+    sessionStorage.setItem(STORAGE_KEY, activeTab);
+  } catch {
+    // A private webview can still navigate without remembering this tab.
+  }
   return activeTab;
 }
 

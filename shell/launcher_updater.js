@@ -55,7 +55,7 @@ async function getRelease(repo, tag, userInitiated) {
   return release;
 }
 
-function createUpdater({ repo, version, packaged, publish, beforeInstall, userDataPath }) {
+function createUpdater({ repo, version, packaged, publish, beforeInstall, canInstall = () => true, userDataPath }) {
   let release;
   let staged;
   let busy = false;
@@ -115,14 +115,29 @@ function createUpdater({ repo, version, packaged, publish, beforeInstall, userDa
     return report('downloaded', `Launcher ${staged.version} verified.`, { progress: 1, button });
   }
 
+  function unsaved() {
+    return {
+      ...ready(), ok: false, blocked: true,
+      message: 'Save your Docker project changes in Advanced before installing this update.'
+    };
+  }
+
   async function install() {
     if (!staged || status !== 'downloaded') return { ok: false, status };
+    if (!canInstall()) return unsaved();
     const { mode, version, sha256, size } = staged;
     const prompt = installPrompt(mode, version);
     if (await native.request('confirmUpdate', { version, repo, ...prompt }) !== true) return ready();
     report('installing', `Preparing Launcher ${version}…`);
     await verifyDownload(staged);
+    if (!canInstall()) return unsaved();
     const resume = await beforeInstall();
+    // CLI maintenance can be slow. Protect any edits made between the
+    // first confirmation and the actual handoff to the platform installer.
+    if (!canInstall()) {
+      await resume?.();
+      return unsaved();
+    }
     try {
       const { action } = await native.request('applyUpdate', {
         mode, path: staged.path, sha256, size, version: normalizeLauncherVersion(version)

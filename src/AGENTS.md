@@ -20,6 +20,8 @@ Bind trusted calls to the exact Launcher document, window and private token. Reb
 
 Hold the original Instance while the detached header opens. Move the existing slot only after readiness. Return failed opens to the original window, cancel outstanding pickers on close and avoid stale header events after reattachment. Close the owning lease on tab or detached-window destruction, including a browser or renderer process exit. Home selection, hiding for a modal, reload and reparenting preserve it.
 
+Use Rune orderly exit so temporary content is dropped and smoke results reach the caller. Confirm user-initiated quit with unsaved Docker project edits, allow OS session end and prevent reload of a live trusted document. Drop browser children before their parents in quit cleanup.
+
 Run blocking OS services outside the UI thread. On exit, give the worker time to stop gateway children before terminating it. A malformed or oversized worker frame must close the service channel. Use a temporary profile and the bundled interface in smoke mode.
 
 ## Verification

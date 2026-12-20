@@ -1949,6 +1949,16 @@ body {
   box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.42);
 }
 
+#dmConfirmDialog {
+  padding: 0;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+#dmConfirmDialog::backdrop {
+  background: rgba(0, 0, 0, 0.56);
+}
+
 .dm-dialog-header,
 .dm-dialog-footer {
   display: flex;

@@ -36,20 +36,21 @@ function clearTabDragPreview(drag) {
 }
 
 function finishTabDrag(event, cancelled = false) {
-  if (!tabDrag || event.pointerId !== tabDrag.pointerId) return;
+  if (!tabDrag || (event && (event.pointerId !== tabDrag.pointerId || event.currentTarget !== tabDrag.handle))) return;
   const drag = tabDrag;
   tabDrag = null;
   drag.item.classList.remove("dragging");
   clearTabDragPreview(drag);
-  try { drag.handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+  try { drag.handle.releasePointerCapture(drag.pointerId); } catch { /* already released */ }
 
+  // Keep a short press's target alive through the click following pointerup.
+  if (drag.pendingRender) window.setTimeout(() => render(), 0);
   if (!drag.started) return;
   ignoreTabClickId = drag.id;
   window.setTimeout(() => {
     if (ignoreTabClickId === drag.id) ignoreTabClickId = "";
   }, 0);
   if (cancelled) {
-    render();
     window.dockerManagerActions?.syncInstanceTabBounds?.();
     return;
   }
@@ -70,6 +71,12 @@ function finishTabDrag(event, cancelled = false) {
 
 function beginTabDrag(event, item, strip, id) {
   if (event.button !== 0 || tabDrag) return;
+  try {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId) === false) return;
+  } catch {
+    return; // A lost pointer must not block the next press.
+  }
   tabDrag = {
     id,
     item,
@@ -82,7 +89,6 @@ function beginTabDrag(event, item, strip, id) {
     originalIds: Array.from(strip.querySelectorAll(".dm-instance-tab[data-tab-id]"), (tab) => tab.dataset.tabId)
   };
   tabDrag.orderedIds = tabDrag.originalIds;
-  event.currentTarget.setPointerCapture(event.pointerId);
 }
 
 function moveTabDrag(event) {
@@ -169,6 +175,16 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
   if (!strip || !viewport) return;
 
   const tabs = embeddedTabs(snapshot);
+  if (tabDrag) {
+    // Replacing the captured button loses pointerup in system webviews.
+    const ids = tabDrag.originalIds;
+    if (tabs.length === ids.length && tabs.every((tab, index) => tab.id === ids[index])) {
+      tabDrag.pendingRender = true;
+      return;
+    }
+    // A tab closed, detached or changed position. Never submit a stale order.
+    finishTabDrag(null, true);
+  }
   const selected = activeTab(snapshot);
   const homeActive = !selected;
   strip.innerHTML = "";
@@ -256,6 +272,7 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
     select.addEventListener("pointermove", moveTabDrag);
     select.addEventListener("pointerup", (event) => finishTabDrag(event));
     select.addEventListener("pointercancel", (event) => finishTabDrag(event, true));
+    select.addEventListener("lostpointercapture", (event) => finishTabDrag(event, true));
 
     const copy = document.createElement("span");
     copy.className = "dm-instance-tab-copy";
@@ -330,6 +347,8 @@ function render(state = window.__dmLastState || { instanceTabs: { tabs: [], acti
 }
 
 window.addEventListener("dm:state", (event) => render(event.detail));
+window.addEventListener("blur", () => finishTabDrag(null, true));
+window.addEventListener("resize", () => finishTabDrag(null, true));
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => render());
 } else {

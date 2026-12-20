@@ -5,7 +5,7 @@ export const dockerManagerStore = createStore("dockerManager", {
   stateLoaded: false,
   onboarding: null,
   banner: { type: "", message: "" },
-  meta: { appVersion: "", contentVersion: "" },
+  meta: { appVersion: "", contentVersion: "", launcherUpdate: null },
   dockerAvailable: false,
   uiUrl: "",
   error: "",

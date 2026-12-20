@@ -145,6 +145,7 @@ struct State {
     splash: view::Splash,
     shortcut: Option<rune::ShortcutId>,
     closing: bool,
+    project_dirty: bool,
     smoke_pass: Option<Arc<AtomicBool>>,
     deadline: Option<Instant>,
 }
@@ -408,6 +409,9 @@ impl State {
             "tag.shortcut" => return desktop::shortcut(self, p["enabled"] == true),
             "openPath" => tx.open_path(p["path"].as_str().context("Missing file")?)?,
             "openExternal" => tx.open_url(p["url"].as_str().context("Missing URL")?)?,
+            "project.dirty" => {
+                self.project_dirty = p["dirty"].as_bool().context("Invalid project state")?
+            }
             "confirmUpdate" => return Ok(Value::Bool(desktop::confirm_update(p))),
             "app.quit" => tx.request_quit(),
             "app.restart" => tx.request_relaunch(),
@@ -734,6 +738,9 @@ fn main() {
     desktop::init_linux();
     #[cfg(target_os = "macos")]
     rune::prewarm_gpu();
+    // The default fast exit skips destructors and never returns from run().
+    // Drop the scratch profile and propagate test failures after shutdown.
+    rune::orderly_exit();
     rune::set_app_id(APP_ID);
     let smoke = std::env::args_os().any(|a| a == "--smoke-test");
     let passed = Arc::new(AtomicBool::new(false));
@@ -767,8 +774,23 @@ fn main() {
         tx.request_quit();
         CloseResponse::Defer
     })
+    .on_quit_request_with_reason(|s, reason, tx| {
+        if s.project_dirty
+            && s.splash.error.is_none()
+            && reason != rune::QuitReason::SessionEnd
+            && !desktop::confirm_discard()
+        {
+            tx.cancel_quit();
+            return rune::QuitResponse::Defer;
+        }
+        rune::QuitResponse::Quit
+    })
     .on_quit_cleanup(Duration::from_secs(10), |s, token, _| {
         s.closing = true;
+        // Tear down WebView children while their native parents still exist.
+        s.instances.clear();
+        s.documents.clear();
+        s.browser_context = None;
         if let Some(worker) = &s.worker {
             worker.shutdown(token);
         }

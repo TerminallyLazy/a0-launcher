@@ -67,7 +67,8 @@ This scope owns:
 - Packaged startup may hold on a newer stable executable. Continue must work without downloading. Require separate explicit download and installation with a native prompt. Match asset platform and architecture. Validate size and hash again at both the worker and native boundary.
 - Stop affected gateways before installation, allow time for shutdown and attempt CLI maintenance without blocking the Launcher upgrade on CLI failure. Keep an explicit user disconnect in force.
 - `window.space` and `window.launcherUpdater` retain the trusted update diagnostics. A requested version is a validated tag, never a custom URL, file path or executable command.
-- The native startup view owns splash, errors and update actions. Open the interface without decorative sleeps.
+- The native startup view owns splash, errors and update actions. The dashboard subscribes to live changes before reading `get-launcher-update-status` when the user continues. Block installer handoff while Docker project edits are unsaved, including edits made during CLI maintenance. Preserve the verified download and resume paused gateways on cancellation.
+- WebView2 can initialize the detached header before the host has moved the tab. Wait for its own pending native detach before returning the initial header snapshot, hiding its contents or reattaching. A user-requested disconnect also suppresses a gateway still preparing its first child.
 - Release bundles may contain legacy string file entries or structured `{ encoding, data }` entries. The loader must preserve `utf8` text and decode `base64` binary assets while rejecting unsafe paths.
 - Legacy cache metadata with `version: "dev-local"` must never block release updates. Use explicit local-content mode for development instead of future-dated sentinel timestamps.
 - `src/content.rs` serves `a0app://content` only inside trusted webviews. WebView2 maps that scheme to a virtual HTTP origin. Keep local and release assets portable across the engines.
@@ -116,7 +117,7 @@ After shell changes, run:
 ```bash
 node --check shell/main.js
 node --check shell/preload.js
-node --test shell/a0_cli_install.test.js
+node --test shell/a0_cli_install.test.js shell/service_startup.test.js
 node --test shell/launcher_update.test.js
 node --test shell/launcher_updater.test.js
 node --test shell/instance_tabs.test.js

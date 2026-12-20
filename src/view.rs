@@ -73,9 +73,8 @@ fn splash(s: &Splash) -> El {
     }
     let status = s.update["state"].as_str().unwrap_or("");
     let message = match status {
-        "update-available" | "downloading" | "downloaded" | "installing" | "error" => {
-            s.update["message"].as_str().unwrap_or_default()
-        }
+        "checking" | "up-to-date" | "update-available" | "downloading" | "downloaded"
+        | "installing" | "error" => s.update["message"].as_str().unwrap_or_default(),
         _ => &s.status,
     };
     if !message.is_empty() {

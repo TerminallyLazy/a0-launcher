@@ -52,6 +52,10 @@ Packaged Launcher builds check the latest stable GitHub release for the reposito
 
 For a fork build, `npm run desktop:dist` records the first valid source from `A0_LAUNCHER_GITHUB_REPO`, `GITHUB_REPOSITORY`, Git's `origin` and the default fork. Check the build log before distributing. A normal packaged launch ignores runtime overrides for the Launcher repository and local dashboard. Development runs load local content and skip Launcher release checks. To test other backend sources, set `A0_BACKEND_GITHUB_REPO` or `A0_BACKEND_IMAGE_REPO` before launch.
 
+## Can I keep working while an update downloads?
+
+Yes. Choose **Continue** to open the dashboard. The header keeps the download progress and offers the verified update when it is ready. Save any Docker project edits in **Advanced** before installing. If you quit with unsaved project changes, Launcher asks whether you want to discard them.
+
 ## How does the desktop integration work?
 
 [Rune's migration guide](https://github.com/anomalyco/rune/blob/2788ea8382d6891764d1df7f7755a65fdccd9c4a/ELECTRON.md) describes its desktop APIs. Launcher combines a native window with existing web content and a private worker.

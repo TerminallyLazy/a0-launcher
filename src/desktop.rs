@@ -102,6 +102,16 @@ pub fn choose(tx: &mut Tx, pipe: Pipe, id: Option<u64>, payload: &Value) {
     }
 }
 
+pub fn confirm_discard() -> bool {
+    MessageDialog::warning("Discard unsaved Docker project changes?")
+        .title("Agent Zero Launcher")
+        .detail("Quit without saving the files you edited in Advanced?")
+        .button(MessageButton::cancel("Keep editing"))
+        .button(MessageButton::destructive("Discard and quit"))
+        .show()
+        == Some(1)
+}
+
 pub fn confirm_update(p: &Value) -> bool {
     let Some(version) = p["version"].as_str() else {
         return false;

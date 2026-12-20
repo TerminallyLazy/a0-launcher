@@ -50,6 +50,58 @@ function closeDialog(dialog) {
   if (dialog && dialog.parentNode) dialog.parentNode.removeChild(dialog);
 }
 
+// WKWebView silently cancels JavaScript confirmations without a native delegate.
+// A modal HTML dialog keeps the decision, focus and Escape handling in this page.
+async function confirmAction({ title, description, action, destructive = false }) {
+  if (byId("dmConfirmDialog")) return false;
+  const dialog = document.createElement("dialog");
+  dialog.id = "dmConfirmDialog";
+  dialog.className = "dm-dialog";
+  dialog.setAttribute("role", "alertdialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-labelledby", "dmConfirmTitle");
+  dialog.setAttribute("aria-describedby", "dmConfirmDescription");
+
+  const header = document.createElement("div");
+  header.className = "dm-dialog-header";
+  const heading = document.createElement("h2");
+  heading.id = "dmConfirmTitle";
+  heading.className = "dm-dialog-title";
+  heading.textContent = title;
+  header.appendChild(heading);
+
+  const body = document.createElement("div");
+  body.className = "dm-dialog-body";
+  const copy = document.createElement("p");
+  copy.id = "dmConfirmDescription";
+  copy.className = "dm-dialog-copy";
+  copy.textContent = description;
+  body.appendChild(copy);
+
+  const footer = document.createElement("div");
+  footer.className = "dm-dialog-footer";
+  const cancel = makeButton("Cancel", "button");
+  cancel.autofocus = true;
+  const accept = makeButton(action, destructive ? "button cancel" : "button confirm");
+  cancel.addEventListener("click", () => dialog.close("cancel"));
+  accept.addEventListener("click", () => dialog.close("accept"));
+  footer.append(cancel, accept);
+  dialog.append(header, body, footer);
+
+  document.body.appendChild(dialog);
+  try {
+    dialog.showModal();
+    return await new Promise(resolve => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "accept"), { once: true });
+    });
+  } catch {
+    window.toastFrontendError?.("Could not open the confirmation. No changes were made.");
+    return false;
+  } finally {
+    dialog.remove();
+  }
+}
+
 export {
   byId,
   asText,
@@ -59,5 +111,6 @@ export {
   makeButton,
   focusableWithin,
   setPageBlocked,
-  closeDialog
+  closeDialog,
+  confirmAction
 };

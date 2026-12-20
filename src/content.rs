@@ -127,6 +127,10 @@ pub fn create(
         url.clone()
     };
     let expected = document.clone();
+    // System webviews may otherwise reload a privileged document on F5 or
+    // Ctrl+R, losing unsaved work and invalidating its project sessions.
+    let loaded = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = loaded.clone();
     let sender = surface.to_owned();
     let nav = pipe.clone();
     let external = pipe.clone();
@@ -145,7 +149,7 @@ pub fn create(
         })
         .with_navigation_handler(move |to| {
             if to.split('#').next() == Some(expected.as_str()) {
-                return true;
+                return !loaded.get();
             }
             if overlay
                 && to.len() <= 64 * 1024
@@ -166,6 +170,7 @@ pub fn create(
         if matches!(event, wry::PageLoadEvent::Finished)
             && url.split('#').next() == Some(page.as_str())
         {
+            finished.set(true);
             ready();
         }
     });

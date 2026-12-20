@@ -81,8 +81,10 @@ async function fixture(t, {
   const updater = createUpdater({
     repo, packaged, userDataPath: profile, version: '1.10.0',
     publish: event => events.push(event),
+    canInstall: () => !control.unsaved,
     async beforeInstall() {
       calls.push('beforeInstall');
+      if (control.editDuringInstall) control.unsaved = true;
       return () => calls.push('resume');
     }
   });
@@ -106,6 +108,22 @@ test('startup only checks. Download, consent and installation are separate actio
   control.accepted = true;
   assert.equal((await updater.install()).status, 'installing');
   assert.deepEqual(calls.slice(2), ['confirmUpdate', 'beforeInstall', 'applyUpdate', 'app.restart']);
+});
+
+test('unsaved project changes keep the download ready and prevent installer handoff', async t => {
+  const { updater, control, calls } = await fixture(t);
+  await updater.check();
+  await updater.download();
+  control.accepted = control.unsaved = true;
+  assert.equal((await updater.install()).blocked, true);
+  assert.deepEqual(calls, ['updateCapabilities']);
+  control.unsaved = false;
+  control.editDuringInstall = true;
+  assert.equal((await updater.install()).blocked, true);
+  assert.deepEqual(calls.slice(1), ['confirmUpdate', 'beforeInstall', 'resume']);
+  control.unsaved = control.editDuringInstall = false;
+  assert.equal((await updater.install()).status, 'installing');
+  assert.deepEqual(calls.slice(-2), ['applyUpdate', 'app.restart']);
 });
 
 test('debug reinstall is package-only and pins an explicitly requested older tag', async t => {

@@ -185,6 +185,7 @@ let content = null;
 let showingApp = false;
 let closing = false;
 let launcherUpdate = { state: 'idle' };
+let projectDirty = false;
 let instanceTabs = new Map();
 let activeInstanceTabId = '';
 let instanceTabBounds = null;
@@ -232,6 +233,7 @@ const updater = SMOKE ? null : createUpdater({
   packaged: PACKAGED,
   userDataPath: USER_DATA_DIR,
   publish: publishLauncherUpdate,
+  canInstall: () => !projectDirty,
   async beforeInstall() {
     const resume = await pauseHostGatewaysForCli();
     try {
@@ -271,11 +273,21 @@ async function continueToAppContent() {
 }
 
 native.handle('get-app-version', () => APP_VERSION);
+native.handle('get-launcher-update-status', () => launcherUpdate);
+native.handle('developer-project-dirty', (_, dirty) => {
+  if (typeof dirty !== 'boolean' || projectDirty === dirty) return;
+  projectDirty = dirty;
+  native.post('project.dirty', { dirty });
+});
 native.handle('get-content-version', () => content?.version || 'unknown');
 native.handle('get-shell-icon-data-url', async () =>
   'data:image/png;base64,' + (await fs.readFile(path.join(__dirname, 'assets', 'icon.png'))).toString('base64'));
 native.handle('check-launcher-update', () => updater.check({ userInitiated: true }));
-native.handle('begin-launcher-update', () => launcherUpdate.state === 'downloaded' ? updater.install() : updater.download());
+native.handle('begin-launcher-update', () => {
+  if (launcherUpdate.state === 'downloaded') return updater.install();
+  if (launcherUpdate.state === 'update-available') return updater.download();
+  return updater.check({ userInitiated: true });
+});
 native.handle('download-launcher-update', () => updater.download());
 native.handle('install-launcher-update', () => updater.install());
 native.handle('launcher-debug-reinstall', (_, payload) => updater.debugReinstall(payload?.version));
@@ -4104,7 +4116,7 @@ function authorize(surface, action, body) {
 function smokeAction(action, body) {
   if (action === 'docker-manager:openInstanceUi') return body?.kind === 'remote';
   return [
-    'get-app-version', 'get-content-version', 'get-shell-icon-data-url',
+    'get-app-version', 'get-content-version', 'get-shell-icon-data-url', 'get-launcher-update-status',
     'docker-manager:getState', 'docker-manager:getInventory', 'docker-manager:refresh',
     'docker-manager:getInstanceTabs', 'docker-manager:setInstanceTabBounds',
     'docker-manager:selectInstanceTab', 'docker-manager:selectInstanceHome',
