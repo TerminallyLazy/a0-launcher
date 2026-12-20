@@ -9,7 +9,7 @@ import {
 } from "./host-access-dialog.js";
 import { closeDialog, escapeHtml } from "./component-utils.js";
 
-const REENTER_LOGIN_HINT = "This version of Launcher can’t read the previous password. Re-enter your username and password to restore automatic sign-in.";
+const REENTER_LOGIN_HINT = "Re-enter your username and password to restore automatic sign-in for this Instance.";
 
 function normalizeUrlInput(value) {
   let raw = String(value || "").trim();
@@ -46,17 +46,10 @@ function dialogIntroHtml(intro) {
   return text ? `<p class="dm-dialog-copy">${escapeHtml(text)}</p>` : "";
 }
 
-function cleanCredentialValue(value, maxLength) {
-  return String(value || "")
-    .replace(/[\r\n]+/g, " ")
-    .trim()
-    .slice(0, maxLength);
-}
-
 function remoteCredentialPayload({ username, password, remember } = {}) {
   if (remember !== true) return { ok: true, credentials: null };
-  const cleanUsername = cleanCredentialValue(username, 256);
-  const cleanPassword = cleanCredentialValue(password, 4096);
+  const cleanUsername = String(username || "").replace(/[\r\n]+/g, " ").trim().slice(0, 256);
+  const cleanPassword = String(password || "").replace(/[\r\n]+/g, " ").slice(0, 4096);
   if (!cleanUsername || !cleanPassword) {
     return { ok: false, message: "Enter both username and password to save credentials." };
   }
@@ -73,12 +66,7 @@ function remoteCredentialEditAction({ saved = false, mode = "keep", username, pa
   if (saved) {
     if (mode === "remove") return { ok: true, action: "clear" };
     if (mode !== "change") return { ok: true, action: "keep" };
-    const cleanUsername = cleanCredentialValue(username, 256);
-    const cleanPassword = cleanCredentialValue(password, 4096);
-    if (!cleanUsername || !cleanPassword) {
-      return { ok: false, message: "Enter both username and password to save credentials." };
-    }
-    return { ok: true, action: "save", credentials: { username: cleanUsername, password: cleanPassword } };
+    remember = true;
   }
   const added = remoteCredentialPayload({ username, password, remember });
   if (!added.ok) return added;
@@ -114,7 +102,7 @@ function loginFieldHtml(savedCredentials = null) {
               <button class="button" type="button" data-credentials-mode="remove">Remove</button>
             </div>
           </div>
-          <div class="dm-field-hint" data-credentials-view="keep">${needsReentry ? REENTER_LOGIN_HINT : "No need to enter them again."}</div>
+          <div class="dm-field-hint" data-credentials-view="keep">${needsReentry ? REENTER_LOGIN_HINT : "Changing the protocol, hostname or port pauses automatic sign-in."}</div>
           <div data-credentials-view="change" hidden>
             <div class="dm-inline-field-grid">
               <input id="remoteAuthLogin" class="dm-text-input" type="text" autocomplete="username" placeholder="Username" aria-label="Instance login username" value="${escapeHtml(username)}">

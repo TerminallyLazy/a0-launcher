@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { after, test } = require('node:test');
+const { randomUUID } = require('node:crypto');
 
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a0-launcher-certificate-trust-'));
 const previousDataDir = process.env.A0_LAUNCHER_DATA_DIR;
@@ -72,11 +73,21 @@ test('an edit cannot move an Instance onto the URL of another one', async () => 
   assert.equal((await saved(first.id)).name, 'First again');
 });
 
-test('disabling trust clears shell and renderer caches without clearing credential metadata', async () => {
+test('trust changes preserve login metadata while origin changes pause sign-in in both caches', async () => {
   const remote = await stateStore.writeRemoteInstance({
     url: 'https://cached.example.com/', allowUntrustedCertificate: true
   });
-  const credentialMetadata = { saved: true, username: 'review-user' };
+  await stateStore.writeJson(stateStore.stateFile(), state => ({
+    ...state,
+    remoteInstanceCredentials: {
+      [remote.id]: {
+        version: 2, username: 'review-user', credentialId: randomUUID(),
+        origin: new URL(remote.url).origin
+      }
+    }
+  }));
+  const credentialMetadata = (await stateStore.readRemoteInstanceCredentialsMetadata())[remote.id];
+  assert.equal(credentialMetadata.username, 'review-user');
   const current = { ...remote, launcherCredentials: credentialMetadata };
   const published = [];
   const context = vm.createContext({
@@ -107,4 +118,18 @@ test('disabling trust clears shell and renderer caches without clearing credenti
     assert.equal(published.at(-1).remoteInstances[0].allowUntrustedCertificate, enabled);
   }
   assert.equal(Object.hasOwn(await saved(remote.id), 'allowUntrustedCertificate'), false);
+
+  const paused = { instanceId: remote.id, saved: true, needsReentry: true, updatedAt: '' };
+  for (const [url, expected] of [
+    [remote.url + 'moved', credentialMetadata],
+    ['https://cached.example.com:9443/', paused],
+    [remote.url, credentialMetadata]
+  ]) {
+    const updated = await context.updateRemoteInstance(remote.id, { url });
+    context.upsertRemoteInstance(updated);
+    for (const record of [published.at(-1).remoteInstances[0], context.store.remoteInstances[0]]) {
+      assert.deepEqual(record.launcherCredentials, expected);
+    }
+    assert.deepEqual((await stateStore.readRemoteInstanceCredentialsMetadata())[remote.id], expected);
+  }
 });

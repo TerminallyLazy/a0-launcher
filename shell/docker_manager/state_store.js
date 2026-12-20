@@ -704,10 +704,10 @@ function normalizeRemoteInstanceCredentials(value) {
   return out;
 }
 
-function credentialMetadata(record) {
+function credentialMetadata(record, originChanged = false) {
   return {
     saved: !!record,
-    ...(record?.version === 1 ? { needsReentry: true } : { username: record?.username || '' }),
+    ...(originChanged || record?.version === 1 ? { needsReentry: true } : { username: record?.username || '' }),
     updatedAt: record?.updatedAt || ''
   };
 }
@@ -716,8 +716,8 @@ function localInstanceCredentialMetadata(containerId, record) {
   return { containerId, ...credentialMetadata(record) };
 }
 
-function remoteInstanceCredentialMetadata(instanceId, record) {
-  return { instanceId, ...credentialMetadata(record) };
+function remoteInstanceCredentialMetadata(instanceId, record, origin = record.origin) {
+  return { instanceId, ...credentialMetadata(record, record.origin !== origin) };
 }
 
 async function readInstancePassword(record) {
@@ -779,7 +779,9 @@ async function readRemoteInstanceCredentialsMetadata() {
   const state = await readJson(stateFile(), {});
   const current = normalizeRemoteInstanceCredentials(state?.remoteInstanceCredentials);
   return Object.fromEntries(
-    Object.entries(current).map(([instanceId, record]) => [instanceId, remoteInstanceCredentialMetadata(instanceId, record)])
+    normalizeRemoteInstances(state)
+      .filter(({ id }) => Object.hasOwn(current, id))
+      .map(({ id, url }) => [id, remoteInstanceCredentialMetadata(id, current[id], new URL(url).origin)])
   );
 }
 
@@ -998,8 +1000,7 @@ function normalizeRemoteInstanceForRead(value) {
   }
 }
 
-async function readRemoteInstances() {
-  const state = await readJson(stateFile(), {});
+function normalizeRemoteInstances(state) {
   const raw = Array.isArray(state?.remoteInstances) ? state.remoteInstances : [];
   return raw
     .map((item) => normalizeRemoteInstanceForRead(item))
@@ -1007,10 +1008,13 @@ async function readRemoteInstances() {
     .slice(0, MAX_REMOTE_INSTANCES);
 }
 
+async function readRemoteInstances() {
+  return normalizeRemoteInstances(await readJson(stateFile(), {}));
+}
+
 async function writeRemoteInstance(remoteInstance) {
   const state = await readJson(stateFile(), {});
-  const current = Array.isArray(state?.remoteInstances) ? state.remoteInstances : [];
-  const list = current.map((item) => normalizeRemoteInstanceForRead(item)).filter(Boolean).slice(0, MAX_REMOTE_INSTANCES);
+  const list = normalizeRemoteInstances(state);
   const input = remoteInstance && typeof remoteInstance === 'object' ? remoteInstance : {};
   const requestedId = normalizeRemoteInstanceId(input.id);
   const normalizedUrl = normalizeRemoteInstanceUrl(input.url);

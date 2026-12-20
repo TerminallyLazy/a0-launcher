@@ -32,10 +32,10 @@ test('saved credentials are kept unless the user picks change or remove', () => 
 });
 
 test('changing saved credentials needs both username and password', () => {
-  assert.deepEqual(remoteCredentialEditAction({ saved: true, mode: 'change', username: 'dev', password: 'new' }), {
+  assert.deepEqual(remoteCredentialEditAction({ saved: true, mode: 'change', username: 'dev', password: ' new ' }), {
     ok: true,
     action: 'save',
-    credentials: { username: 'dev', password: 'new' }
+    credentials: { username: 'dev', password: ' new ' }
   });
   assert.equal(remoteCredentialEditAction({ saved: true, mode: 'change', username: 'dev', password: '' }).ok, false);
   assert.equal(remoteCredentialEditAction({ saved: true, mode: 'change', username: '', password: 'new' }).ok, false);
@@ -43,10 +43,10 @@ test('changing saved credentials needs both username and password', () => {
 
 test('without saved credentials Configure behaves like the add form', () => {
   assert.deepEqual(remoteCredentialEditAction({ saved: false, remember: false }), { ok: true, action: 'none' });
-  assert.deepEqual(remoteCredentialEditAction({ saved: false, remember: true, username: 'dev', password: 'pw' }), {
+  assert.deepEqual(remoteCredentialEditAction({ saved: false, remember: true, username: 'dev', password: ' pw ' }), {
     ok: true,
     action: 'save',
-    credentials: { username: 'dev', password: 'pw' }
+    credentials: { username: 'dev', password: ' pw ' }
   });
   assert.equal(remoteCredentialEditAction({ saved: false, remember: true, username: 'dev', password: '' }).ok, false);
 });

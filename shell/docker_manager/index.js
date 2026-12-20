@@ -4516,6 +4516,11 @@ async function updateRemoteInstance(id, patch = {}) {
   if (saved.url !== found.url || saved.allowUntrustedCertificate !== found.allowUntrustedCertificate) {
     instanceHealthCache.delete(`remote:${saved.id}`);
   }
+  if (saved.url !== found.url) {
+    // Configure merges this delta into both caches without a full refresh.
+    const credentials = await stateStore.readRemoteInstanceCredentialsMetadata();
+    saved.launcherCredentials = credentials[saved.id] || null;
+  }
   patchCachedRemoteInstance(saved.id, saved);
   return saved;
 }
