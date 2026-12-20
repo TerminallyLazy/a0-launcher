@@ -162,6 +162,44 @@ fn add_remote_without_docker_masks_password_and_discards_unsaved_credentials() {
 }
 
 #[test]
+fn attached_login_key_uses_only_the_matching_instance_and_opens_a_secure_blank_form() {
+    let mut ui = dashboard();
+    let publish = |ui: &mut Runtime<State>, url: &str, instance: &str| {
+        ui.update(|s, _| {
+            s.ui.tabs = json!({
+                "activeTabId":"instance-tab-1",
+                "tabs":[{"id":"instance-tab-1","kind":"remote","instanceId":instance,
+                    "canReload":true,"title":"Team","url":url}]
+            });
+        });
+        ui.frame(0.05);
+    };
+    for (page, id) in [
+        ("https://team.example.test/", "first"),
+        ("https://team.example.test/login", "second"),
+        ("https://team.example.test:8443/login", "first"),
+        ("http://team.example.test/login", "first"),
+    ] {
+        publish(&mut ui, page, id);
+        assert!(ui.find("login").is_none());
+    }
+    publish(&mut ui, "https://team.example.test/login?next=/", "first");
+    let key = element(&ui, "login");
+    assert_eq!(key.label.as_deref(), Some("Save credentials"));
+    ui.click("login");
+    assert!(native::blocking(&ui.state, MAIN));
+    assert!(ui.element_is_secure(&element(&ui, "inventory-password").path));
+    assert!(element(&ui, "inventory-save").disabled);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("https://team.example.test"))
+    );
+    ui.click("close-sheet");
+    assert!(!native::blocking(&ui.state, MAIN));
+}
+
+#[test]
 fn canceling_first_remote_setup_returns_to_the_choice_without_adopting_local_setup() {
     let mut ui = mount(json!({"onboarding":"new","dockerAvailable":false}));
     assert!(ui.find("welcome-local").is_some());

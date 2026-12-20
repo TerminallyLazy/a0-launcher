@@ -225,6 +225,11 @@ symbol!(
     "a0-tabs-host",
     "M12 3 4 6v6q0 6 8 9 8-3 8-9V6zM9 12l2 2 4-5"
 );
+symbol!(
+    LOGIN,
+    "a0-tabs-login",
+    "M21 8a5 5 0 0 1-6.6 4.7L11 16H8v3H5v2H3v-5l8.1-8.1A5 5 0 0 1 21 8ZM17 7h.1"
+);
 symbol!(CLOSE, "a0-tabs-close", "M6 6l12 12M18 6 6 18");
 symbol!(EXPAND, "a0-tabs-names", "M4 6h8l7 6-7 6H4zM8 12h1");
 symbol!(
@@ -260,7 +265,7 @@ fn tool(
         .hover(Color::srgb(0x383d47))
         .on_press(move |s: &mut State, _: &mut Tx| f(s))
 }
-fn edit(s: &mut State, id: &str, appearance: bool) {
+fn edit(s: &mut State, id: &str, action: &str) {
     let Some(mut target) = tab(s, id) else { return };
     if !s.ui.modal.is_empty()
         || s.ui.choices.is_some()
@@ -274,19 +279,14 @@ fn edit(s: &mut State, id: &str, appearance: bool) {
         });
         return;
     }
+    if action == "inventory.credentials" && inventory::login_shortcut(s, &target).is_none() {
+        return;
+    }
     if target["detached"] == true {
         s.ui.owner = id.into()
     }
     target["tabId"] = id.into();
-    navigate(
-        s,
-        if appearance {
-            "inventory.appearance"
-        } else {
-            "access.open"
-        },
-        target,
-    );
+    navigate(s, action, target);
 }
 fn host(tab: &Value) -> El {
     let id = txt(&tab["id"]).to_owned();
@@ -304,7 +304,7 @@ fn host(tab: &Value) -> El {
         &SHIELD,
         tint,
         true,
-        move |s| edit(s, &id, false),
+        move |s| edit(s, &id, "access.open"),
     )
 }
 
@@ -336,7 +336,7 @@ fn badge(s: &State, tab: &Value, selected: bool) -> El {
         })
         .on_press(move |s: &mut State, _: &mut Tx| {
             if selected {
-                edit(s, &id, true)
+                edit(s, &id, "inventory.appearance")
             } else {
                 fire(s, "selectInstanceTab", json!({"id":id}))
             }
@@ -596,7 +596,9 @@ pub(crate) fn strip(s: &State, key: &str, w: f32, _h: f32) -> El {
             })
             .on_press(|s: &mut State, _: &mut Tx| fire(s, "selectInstanceHome", Value::Null)),
     );
+    let login = selected.and_then(|t| inventory::login_shortcut(s, t));
     let room = w - if collapsed { 166. } else { 235. };
+    let room = if login.is_some() { room - 33. } else { room };
     let min = if collapsed { 111. } else { 174. };
     let overflow = tabs.len() as f32 * (min + 5.) > room;
     let room = if overflow { room - 66. } else { room };
@@ -631,33 +633,39 @@ pub(crate) fn strip(s: &State, key: &str, w: f32, _h: f32) -> El {
         ));
     }
     let (reload, detach) = (id.to_owned(), id.to_owned());
-    bar.child(spacer())
-        .child(tool(
-            "names",
-            if collapsed {
-                "Show tab names"
-            } else {
-                "Hide tab names"
-            },
-            if collapsed { &EXPAND } else { &REDUCE },
-            GRAY,
-            true,
-            |s| s.ui.strip.collapsed = !s.ui.strip.collapsed,
-        ))
-        .child(tool(
-            "reload",
-            "Reload active Instance",
-            &REFRESH,
-            GRAY,
-            ready,
-            move |s| fire(s, "reloadInstanceTab", json!({"id":reload})),
-        ))
-        .child(tool(
-            "detach",
-            "Detach active Instance",
-            &ARROW,
-            GRAY,
-            ready,
-            move |s| fire(s, "detachInstanceTab", json!({"id":detach})),
-        ))
+    bar = bar.child(spacer());
+    if let Some(title) = login {
+        let login_id = id.to_owned();
+        bar = bar.child(tool("login", title, &LOGIN, BLUE, true, move |s| {
+            edit(s, &login_id, "inventory.credentials")
+        }));
+    }
+    bar.child(tool(
+        "names",
+        if collapsed {
+            "Show tab names"
+        } else {
+            "Hide tab names"
+        },
+        if collapsed { &EXPAND } else { &REDUCE },
+        GRAY,
+        true,
+        |s| s.ui.strip.collapsed = !s.ui.strip.collapsed,
+    ))
+    .child(tool(
+        "reload",
+        "Reload active Instance",
+        &REFRESH,
+        GRAY,
+        ready,
+        move |s| fire(s, "reloadInstanceTab", json!({"id":reload})),
+    ))
+    .child(tool(
+        "detach",
+        "Detach active Instance",
+        &ARROW,
+        GRAY,
+        ready,
+        move |s| fire(s, "detachInstanceTab", json!({"id":detach})),
+    ))
 }

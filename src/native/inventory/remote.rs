@@ -103,6 +103,36 @@ fn fields(s: &State, w: f32) -> El {
         )
 }
 
+// The native tab strip can open the same password sheet as the Instance
+// menu. A page never supplies a credential ID, username or password.
+pub(in crate::native) fn login_shortcut(s: &State, tab: &Value) -> Option<&'static str> {
+    if tab["id"] != active(s)
+        || tab["detached"] == true
+        || tab["canReload"] != true
+        || tab["loading"] == true
+    {
+        return None;
+    }
+    let key = match txt(&tab["kind"]) {
+        "remote" => "instanceId",
+        "local" => "containerId",
+        _ => return None,
+    };
+    let target = Target::from_body(tab)?;
+    if target.id != txt(&tab[key]) || target.remote != (key == "instanceId") {
+        return None;
+    }
+    let page = Url::parse(txt(&tab["url"])).ok()?;
+    if page.path() != "/login" || !page.username().is_empty() || page.password().is_some() {
+        return None;
+    }
+    let item = target.resolve(&s.ui.data)?;
+    if item.deleting || !supports_login(item.url) || address(item.url)?.origin() != page.origin() {
+        return None;
+    }
+    Some(credential_title(&item.row["launcherCredentials"]))
+}
+
 pub(super) fn credentials(s: &mut State, target: Target) {
     let Some(item) = target.resolve(&s.ui.data) else {
         return unavailable(s);
@@ -193,12 +223,11 @@ pub(super) fn credentials_dialog(s: &State, w: f32) -> El {
             save(s, action, body)
         },
     ));
-    let mut page = col()
-        .w(w)
-        .gap(14.)
-        .child(subheading(item.name).wrap())
-        .child(note(hint))
-        .child(fields(s, w));
+    let mut page = col().w(w).gap(14.).child(subheading(item.name).wrap());
+    if let Some(url) = address(item.url) {
+        page = page.child(note(url.origin().ascii_serialization()).wrap_anywhere());
+    }
+    page = page.child(note(hint)).child(fields(s, w));
     if item.target.remote && !supports_login(item.url) {
         page = page.child(note(
             "Automatic sign-in requires HTTPS or a local loopback address.",

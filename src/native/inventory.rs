@@ -12,6 +12,7 @@ mod remote;
 
 pub(super) use art::{artwork, emblem, tone};
 pub(super) use cards::page;
+pub(super) use remote::login_shortcut;
 
 use data::{Instance, Scope, Target};
 
