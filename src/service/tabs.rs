@@ -55,7 +55,7 @@ impl Tab {
         let mut public = json!({
             "id":self.id,"kind":self.target["kind"],"title":self.target["title"],
             "url":self.url,"containerId":self.target["containerId"],"instanceId":self.target["instanceId"],
-            "active":self.id==active,"loading":self.loading,"canReload":self.ready,
+            "active":self.id==active,"loading":self.loading,"canReload":self.ready,"navigation":self.navigation,
             "color":self.target["color"],"icon":self.target["icon"],"hostAccess":self.host
         });
         if self.detached {
@@ -683,5 +683,89 @@ mod tests {
             .unwrap();
         assert_eq!(focus["payload"], json!({"id":owner,"title":"Renamed"}));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn saving_from_the_login_key_retries_only_the_original_attached_page() -> Result<()> {
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+            task::LocalSet,
+            time::{Duration, timeout},
+        };
+        let test = async {
+            let dir = tempfile::tempdir()?;
+            let mut app = Service::fixture(dir.path());
+            let frames = app.fixture_frames();
+            let server = TcpListener::bind("127.0.0.1:0").await?;
+            let origin = format!("http://{}", server.local_addr()?);
+            let url = format!("{origin}/work");
+            let saved = app
+                .store("writeRemoteInstance", json!([{"url":url}]))
+                .await?;
+            let instance = text(&saved["id"]);
+            let owner = "instance-tab-1";
+            app.fixture_tab(owner, &format!("remote:{instance}"));
+            {
+                let mut tabs = app.tabs.borrow_mut();
+                let tab = tabs.get_mut(owner).unwrap();
+                tab.target["url"] = url.clone().into();
+                tab.url = format!("{origin}/login?next=/");
+                tab.navigation = 3;
+                tab.login_attempted = true;
+            }
+            let mut body = json!({"id":instance,"username":"fixture","password":"synthetic",
+                "loginTab":{"id":owner,"navigation":2}});
+            let action = "setRemoteInstanceCredentials";
+            assert!(app.settings_action(action, &body).await.is_err());
+            body["loginTab"]["navigation"] = 3.into();
+            let binding = &body["loginTab"];
+            assert!(
+                app.check_login_tab(binding, true, instance, "https://elsewhere.invalid/")
+                    .is_err()
+            );
+            assert!(app.check_login_tab(binding, true, "other", &url).is_err());
+            assert!(
+                app.check_login_tab(binding, true, instance, &origin)
+                    .is_err()
+            );
+            app.tabs.borrow_mut().get_mut(owner).unwrap().detached = true;
+            assert!(app.settings_action(action, &body).await.is_err());
+            assert!(app.secrets.borrow().is_empty());
+            app.tabs.borrow_mut().get_mut(owner).unwrap().detached = false;
+            // Saving from the Instance menu is storage-only, even on /login.
+            let menu = json!({"id":instance,"username":"fixture","password":"first"});
+            app.settings_action(action, &menu).await?;
+            assert!(!app.tabs.borrow().get(owner).unwrap().loading);
+            let meta = app.settings_action(action, &body).await?;
+            assert!(meta["saved"] == true && !meta.to_string().contains("synthetic"));
+
+            let mut socket = BufReader::new(server.accept().await?.0);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                ensure!(socket.read_line(&mut headers).await? > 0 && headers.len() < 8192);
+            }
+            assert!(headers.starts_with("POST /login HTTP/1.1\r\n"));
+            let expected = b"username=fixture&password=synthetic&next=%2Fwork";
+            let mut payload = vec![0; expected.len()];
+            socket.read_exact(&mut payload).await?;
+            assert!(payload == expected);
+            socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /work\r\nSet-Cookie: session=fixture; Path=/; HttpOnly\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+            loop {
+                if let Some(frame) = frames.try_iter().find(|m| {
+                    m["action"] == "instance.command" && m["payload"]["action"] == "navigate"
+                }) {
+                    assert_eq!(frame["payload"]["id"], owner);
+                    assert_eq!(frame["payload"]["url"], url);
+                    assert!(frame["payload"]["cookies"][0] == "session=fixture; Path=/; HttpOnly");
+                    assert!(!frame.to_string().contains("synthetic"));
+                    app.fixture_reply(frame["id"].as_u64().unwrap(), true.into());
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            Ok(())
+        };
+        timeout(Duration::from_secs(10), LocalSet::new().run_until(test)).await?
     }
 }

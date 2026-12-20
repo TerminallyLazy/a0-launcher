@@ -28,6 +28,7 @@ pub(super) struct Login {
     mode: Mode,
     username: String,
     password: String,
+    attached: Option<(String, u64)>,
 }
 
 impl Login {
@@ -44,6 +45,7 @@ impl Login {
                 txt(&meta["username"]).to_owned()
             },
             password: String::new(),
+            attached: None,
         }
     }
 
@@ -61,6 +63,9 @@ impl Login {
     fn write(&self, mut body: Value) -> Value {
         body["username"] = self.username.trim().into();
         body["password"] = self.password.clone().into();
+        if let Some((id, navigation)) = &self.attached {
+            body["loginTab"] = json!({"id":id,"navigation":navigation});
+        }
         body
     }
 }
@@ -133,6 +138,17 @@ pub(in crate::native) fn login_shortcut(s: &State, tab: &Value) -> Option<&'stat
     Some(credential_title(&item.row["launcherCredentials"]))
 }
 
+pub(super) fn attached_credentials(s: &mut State, target: Target, tab: &Value) {
+    let Some(navigation) = tab["navigation"].as_u64() else {
+        return;
+    };
+    if tab["id"] != tab["tabId"] || login_shortcut(s, tab).is_none() {
+        return;
+    }
+    credentials(s, target);
+    s.ui.inventory.form.login.attached = Some((txt(&tab["id"]).to_owned(), navigation));
+}
+
 pub(super) fn credentials(s: &mut State, target: Target) {
     let Some(item) = target.resolve(&s.ui.data) else {
         return unavailable(s);
@@ -173,6 +189,25 @@ pub(super) fn credentials_dialog(s: &State, w: f32) -> El {
             .child(cancel(s));
     }
     let login = &form.login;
+    if let Some((id, generation)) = &login.attached
+        && !list(&s.ui.tabs["tabs"]).iter().any(|tab| {
+            tab["id"] == *id
+                && tab["navigation"] == *generation
+                && tab[if form.target.remote {
+                    "instanceId"
+                } else {
+                    "containerId"
+                }] == form.target.id
+                && login_shortcut(s, tab).is_some()
+        })
+    {
+        return col()
+            .gap(16.)
+            .child(note(
+                "The login page changed. Close this form and open it again from the login page.",
+            ))
+            .child(cancel(s));
+    }
     let hint = if login.needs_reentry {
         "Re-enter your username and password to restore automatic sign-in for this Instance."
     } else if login.saved {
@@ -209,7 +244,11 @@ pub(super) fn credentials_dialog(s: &State, w: f32) -> El {
     }
     controls = controls.child(spacer()).child(cancel(s)).child(button(
         "inventory-save",
-        "Save",
+        if login.attached.is_some() {
+            "Save and sign in"
+        } else {
+            "Save"
+        },
         Style::Primary,
         login.valid(true) && !form.saving && !item.deleting,
         |s| {

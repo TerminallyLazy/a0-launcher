@@ -68,6 +68,9 @@ pub(super) fn command(s: &mut State, action: &str, body: Value) {
                 "inventory.configure" if target.remote => remote::open(s, Some(target), false),
                 "inventory.appearance" => appearance::open(s, target),
                 "inventory.menu" => actions::menu(s, target),
+                "inventory.credentials" if body.get("tabId").is_some() => {
+                    remote::attached_credentials(s, target, &body)
+                }
                 "inventory.credentials" => remote::credentials(s, target),
                 "inventory.logs" if !target.remote => actions::logs(s, target),
                 _ => problem(s, "This action is unavailable for this Instance."),

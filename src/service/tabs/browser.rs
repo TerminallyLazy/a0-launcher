@@ -78,7 +78,7 @@ impl Service {
         let (attempted, cookies) = tokio::select! {
             biased;
             _=life.cancelled()=>return Err(missing()),
-            result=self.sign_in(target)=>result,
+            result=self.sign_in(target, None)=>result,
         };
         let (sender, mut ready) = oneshot::channel();
         {
@@ -119,6 +119,75 @@ impl Service {
         ensure!(success, load_error());
         Ok(())
     }
+    pub(in crate::service) fn active_login(&self, id: &str, generation: u64) -> bool {
+        let tabs = self.tabs.borrow();
+        tabs.active == id
+            && tabs.get(id).is_some_and(|tab| {
+                tab.ready
+                    && !tab.detached
+                    && tab.detaching.is_none()
+                    && !tab.returning
+                    && tab.navigation == generation
+                    && auth::same(&tab.url, text(&tab.target["url"]))
+                    && auth::http(&tab.url).is_some_and(|u| {
+                        u.path() == "/login" && (u.scheme() == "https" || auth::local(&u))
+                    })
+            })
+    }
+
+    pub(in crate::service) fn check_login_tab(
+        &self,
+        binding: &Value,
+        remote: bool,
+        instance: &str,
+        address: &str,
+    ) -> Result<(String, u64)> {
+        let changed = || {
+            error(
+                "INSTANCE_CHANGED",
+                "The login page changed. Reopen the login form.",
+            )
+        };
+        let id = text(&binding["id"]);
+        let generation = binding["navigation"].as_u64().ok_or_else(changed)?;
+        let tabs = self.tabs.borrow();
+        let tab = tabs.get(id).ok_or_else(changed)?;
+        let (kind, key) = if remote {
+            ("remote", "instanceId")
+        } else {
+            ("local", "containerId")
+        };
+        ensure!(
+            self.active_login(id, generation)
+                && !tab.loading
+                && tab.target["kind"] == kind
+                && tab.target[key] == instance
+                && auth::same(&tab.url, address)
+                && (!remote || auth::http(text(&tab.target["url"])) == auth::http(address)),
+            changed()
+        );
+        Ok((id.to_owned(), generation))
+    }
+
+    // Explicitly saving from an attached key permits one fresh attempt, even
+    // if automatic recovery already ran. Never open a replacement tab.
+    pub(in crate::service) fn retry_saved_login(&self, id: &str, generation: u64) {
+        if !self.active_login(id, generation) {
+            return;
+        }
+        let (target, life) = {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(tab) = tabs.get_mut(id).filter(|tab| !tab.loading) else {
+                return;
+            };
+            tab.loading = true;
+            tab.login_attempted = true;
+            (tab.target.clone(), tab.lifetime.clone())
+        };
+        self.tabs_changed();
+        self.recover_login(id, target, generation, life, true);
+    }
+
     fn complete_navigation(&self, id: &str, url: &str) {
         let recovery = {
             let mut tabs = self.tabs.borrow_mut();
@@ -150,13 +219,25 @@ impl Service {
             self.loaded(id, true);
             return;
         };
+        self.recover_login(id, target, generation, life, false);
+    }
+
+    fn recover_login(
+        &self,
+        id: &str,
+        target: Value,
+        generation: u64,
+        life: CancellationToken,
+        attached: bool,
+    ) {
         let id = id.to_owned();
         let app = self.clone();
         self.spawn(async move {
+            let owner = attached.then_some((id.as_str(), generation));
             let (_, cookies) = tokio::select! {
                 biased;
                 _=life.cancelled()=>return,
-                result=app.sign_in(&target)=>result,
+                result=app.sign_in(&target, owner)=>result,
             };
             if !app
                 .tabs
@@ -166,9 +247,13 @@ impl Service {
             {
                 return;
             }
-            if cookies.is_empty() {
+            if cookies.is_empty() || (attached && !app.active_login(&id, generation)) {
                 app.loaded(&id, true);
                 return;
+            }
+            // Start the navigation deadline after any OS credential prompt.
+            if attached {
+                app.watch_load(&id);
             }
             if app
                 .native(

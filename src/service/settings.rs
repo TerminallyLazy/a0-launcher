@@ -209,11 +209,11 @@ impl Service {
     async fn credentials_action(&self, action: &str, body: &Value) -> Result<Value> {
         let remote = action.contains("Remote");
         let id = text(&body[if remote { "id" } else { "containerId" }]).trim();
-        if remote {
-            self.remote_instance(id).await?;
+        let instance = if remote {
+            self.remote_instance(id).await?
         } else {
-            self.require_local(id).await?;
-        }
+            self.require_local(id).await?
+        };
         if action.starts_with("clear") {
             let method = if remote {
                 "deleteRemoteInstanceCredentials"
@@ -228,6 +228,13 @@ impl Service {
                 json!({"containerId":id,"cleared":true})
             });
         }
+        let login = body
+            .get("loginTab")
+            .map(|binding| {
+                let address = text(&instance[if remote { "url" } else { "uiUrl" }]);
+                self.check_login_tab(binding, remote, id, address)
+            })
+            .transpose()?;
         let method = if remote {
             "writeRemoteInstanceCredentials"
         } else {
@@ -244,6 +251,9 @@ impl Service {
             )
             .await?;
         self.patch_instance(id, remote, &json!({"launcherCredentials":meta}));
+        if let Some((tab, generation)) = login {
+            self.retry_saved_login(&tab, generation);
+        }
         Ok(meta)
     }
 

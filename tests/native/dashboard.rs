@@ -169,7 +169,7 @@ fn attached_login_key_uses_only_the_matching_instance_and_opens_a_secure_blank_f
             s.ui.tabs = json!({
                 "activeTabId":"instance-tab-1",
                 "tabs":[{"id":"instance-tab-1","kind":"remote","instanceId":instance,
-                    "canReload":true,"title":"Team","url":url}]
+                    "canReload":true,"navigation":7,"title":"Team","url":url}]
             });
         });
         ui.frame(0.05);
@@ -190,11 +190,22 @@ fn attached_login_key_uses_only_the_matching_instance_and_opens_a_secure_blank_f
     assert!(native::blocking(&ui.state, MAIN));
     assert!(ui.element_is_secure(&element(&ui, "inventory-password").path));
     assert!(element(&ui, "inventory-save").disabled);
+    assert_eq!(
+        element(&ui, "inventory-save").label.as_deref(),
+        Some("Save and sign in")
+    );
     assert!(
         ui.elements()
             .iter()
             .any(|e| e.text.as_deref() == Some("https://team.example.test"))
     );
+    enter(&mut ui, "inventory-username", "fixture");
+    enter(&mut ui, "inventory-password", "synthetic");
+    assert!(!element(&ui, "inventory-save").disabled);
+    ui.update(|s, _| s.ui.tabs["tabs"][0]["navigation"] = 8.into());
+    ui.frame(0.2);
+    assert!(ui.find("inventory-save").is_none());
+    assert!(ui.find("inventory-password").is_none());
     ui.click("close-sheet");
     assert!(!native::blocking(&ui.state, MAIN));
 }

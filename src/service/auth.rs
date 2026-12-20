@@ -148,13 +148,23 @@ impl Service {
         Ok(credentials)
     }
 
-    pub(super) async fn sign_in(&self, target: &Value) -> (bool, Vec<String>) {
+    pub(super) async fn sign_in(
+        &self,
+        target: &Value,
+        attached: Option<(&str, u64)>,
+    ) -> (bool, Vec<String>) {
         let Some((_, _, url)) = eligible(target) else {
             return (false, Vec::new());
         };
         let Ok(credentials) = self.instance_credentials(target).await else {
             return (false, Vec::new());
         };
+        // The credential store can remain open while the page is replaced.
+        if let Some((id, generation)) = attached
+            && !self.active_login(id, generation)
+        {
+            return (false, Vec::new());
+        }
         let user = text(&credentials["username"]).trim();
         let secret = text(&credentials["password"]);
         if user.is_empty() || secret.is_empty() {
