@@ -195,6 +195,50 @@ fn canceled_or_invalidated_drag_restores_the_view_without_detaching() {
 }
 
 #[test]
+fn name_toggles_follow_the_labels_in_each_window() {
+    fn adjacent(ui: &mut Runtime<State>, left: &str, right: &str) {
+        // Measure the settled layout, after Rune animates the keyed controls.
+        for _ in 0..6 {
+            ui.frame(0.1);
+        }
+        let [x, _, width, _] = rect(ui, left);
+        let gap = rect(ui, right)[0] - x - width;
+        assert!((4.0..=6.0).contains(&gap), "{left} to {right}: {gap}");
+    }
+    let mut ui = mount();
+    ui.set_viewport((1280., 800.), 1.);
+    ui.frame(0.05);
+    adjacent(&mut ui, "tab-instance-tab-2", "names");
+    ui.click("names");
+    adjacent(&mut ui, "tab-instance-tab-2", "names");
+    ui.click("names");
+    let mut tabs = snapshot();
+    for i in 4..10 {
+        tabs["tabs"].as_array_mut().unwrap().push(json!({
+            "id":format!("instance-tab-{i}"), "title":format!("Tab {i}")
+        }));
+    }
+    ui.set_viewport((800., 600.), 1.);
+    publish(&mut ui, tabs);
+    adjacent(&mut ui, "next-tabs", "names");
+    ui.set_window_key(Some(WINDOW));
+    ui.set_viewport((640., 480.), 1.);
+    publish(&mut ui, snapshot());
+    adjacent(&mut ui, "detached-title", "detached-names");
+    ui.click("detached-names");
+    adjacent(&mut ui, "badge-instance-tab-3", "detached-names");
+    ui.click("detached-names");
+    let mut long = snapshot();
+    long["tabs"][1]["title"] = "Long instance name ".repeat(12).into();
+    publish(&mut ui, long);
+    adjacent(&mut ui, "detached-title", "detached-names");
+    let [x, _, width, _] = rect(&ui, "detached-names");
+    assert!(x + width <= rect(&ui, "host-instance-tab-3")[0]);
+    let [x, _, width, _] = rect(&ui, "attach");
+    assert!(x + width <= 640.);
+}
+
+#[test]
 fn collapsing_names_preserves_key_activation_and_outside_drop_detaches_only_the_grabbed_tab() {
     let mut ui = mount();
     let expanded = rect(&ui, HANDLE);

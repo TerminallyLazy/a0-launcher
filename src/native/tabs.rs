@@ -349,49 +349,48 @@ fn secondary(mut bar: El, key: &str, s: &State) -> El {
     };
     let (id, owner, header) = (key.to_owned(), key.to_owned(), key.to_owned());
     let collapsed = s.ui.strip.collapsed_headers.contains(key);
-    bar = bar
-        .child(badge(s, &t, true))
-        .child(if collapsed {
-            spacer()
-        } else {
+    bar = bar.child(badge(s, &t, true));
+    if !collapsed {
+        bar = bar.child(
             label(txt(&t["title"]), 14., 640., WHITE)
+                .key("detached-title")
                 .truncate()
-                .grow(1.)
-                .shrink()
-        })
-        .child(host(&t))
-        .child(tool(
-            "detached-names",
-            if collapsed {
-                "Show tab name"
-            } else {
-                "Hide tab name"
-            },
-            if collapsed { &EXPAND } else { &REDUCE },
-            GRAY,
-            true,
-            move |s| {
-                if !s.ui.strip.collapsed_headers.remove(&header) {
-                    s.ui.strip.collapsed_headers.insert(header.clone());
-                }
-            },
-        ))
-        .child(tool(
-            "reload",
-            "Reload Instance",
-            &REFRESH,
-            GRAY,
-            t["canReload"] == true,
-            move |s| detached(s, &id, "reloadInstanceTab", json!({"id":id})),
-        ))
-        .child(button(
-            "attach",
-            "Reattach",
-            Style::Normal,
-            t["detached"] == true,
-            move |s| detached(s, &owner, "reattachInstanceTab", json!({"id":owner})),
-        ));
-    bar
+                .shrink(),
+        );
+    }
+    bar.child(tool(
+        "detached-names",
+        if collapsed {
+            "Show tab name"
+        } else {
+            "Hide tab name"
+        },
+        if collapsed { &EXPAND } else { &REDUCE },
+        GRAY,
+        true,
+        move |s| {
+            if !s.ui.strip.collapsed_headers.remove(&header) {
+                s.ui.strip.collapsed_headers.insert(header.clone());
+            }
+        },
+    ))
+    .child(spacer())
+    .child(host(&t))
+    .child(tool(
+        "reload",
+        "Reload Instance",
+        &REFRESH,
+        GRAY,
+        t["canReload"] == true,
+        move |s| detached(s, &id, "reloadInstanceTab", json!({"id":id})),
+    ))
+    .child(button(
+        "attach",
+        "Reattach",
+        Style::Normal,
+        t["detached"] == true,
+        move |s| detached(s, &owner, "reattachInstanceTab", json!({"id":owner})),
+    ))
 }
 
 fn drag_tab(s: &mut State, id: &str, step: f32, max_x: f32, d: &mut Drag) {
@@ -633,7 +632,20 @@ pub(crate) fn strip(s: &State, key: &str, w: f32, _h: f32) -> El {
         ));
     }
     let (reload, detach) = (id.to_owned(), id.to_owned());
-    bar = bar.child(spacer());
+    bar = bar
+        .child(tool(
+            "names",
+            if collapsed {
+                "Show tab names"
+            } else {
+                "Hide tab names"
+            },
+            if collapsed { &EXPAND } else { &REDUCE },
+            GRAY,
+            true,
+            |s| s.ui.strip.collapsed = !s.ui.strip.collapsed,
+        ))
+        .child(spacer());
     if let Some(title) = login {
         let login_id = id.to_owned();
         bar = bar.child(tool("login", title, &LOGIN, BLUE, true, move |s| {
@@ -641,18 +653,6 @@ pub(crate) fn strip(s: &State, key: &str, w: f32, _h: f32) -> El {
         }));
     }
     bar.child(tool(
-        "names",
-        if collapsed {
-            "Show tab names"
-        } else {
-            "Hide tab names"
-        },
-        if collapsed { &EXPAND } else { &REDUCE },
-        GRAY,
-        true,
-        |s| s.ui.strip.collapsed = !s.ui.strip.collapsed,
-    ))
-    .child(tool(
         "reload",
         "Reload active Instance",
         &REFRESH,
