@@ -14,7 +14,7 @@ This scope owns:
 - `component-utils.js`: shared renderer DOM helpers (byId, asText, compactText, clearChildren, escapeHtml, makeButton, focusableWithin, setPageBlocked, closeDialog, confirmAction) used across docker-manager components.
 - `release-entries.js`: shared Agent Zero release-tag parsing, channel-entry checks, tag comparison, and date normalization shared by Versions and Instance dialogs.
 - `progress-eta.js`: renderer-only minute-level progress ETA formatting plus shared percent and background-toast progress helpers.
-- `status-header/`: wordmark, launcher update affordance, refresh, and shared progress-recovery helpers.
+- `status-header/`: fallback wordmark, launcher update affordance, refresh, and shared progress-recovery helpers.
 - `operation-modal/`: centered progress/error modal for non-runtime installs, updates, activation, start/stop, delete, rollback, and recovery actions.
 - `runtime-gate/`: first-run local/remote choice, local runtime setup progress, and explicitly opened runtime recovery for returning users.
 - `remote-instance-dialog.js`: shared remote Instance URL and optional saved credential dialog used by the startup runtime gate and the Instances tab. Certificate options sit under the Instance URL in a collapsed disclosure shown only for HTTPS, expanded when configuring saved certificate trust. Switching to HTTP clears the form opt-in. `openConfigureRemoteInstanceDialog` opens the same form for a saved Instance, from its Configure menu entry, prefilled. The opt-in takes effect on the next credential-free health check for that Instance. Opening a tab and signing in always require a certificate trusted by the system webview. Explain both scopes in the form. Sign-in stays visible: filling both existing-login fields saves credentials for automatic sign-in, with a short visible notice; blank fields mean sign in later and partial entries are rejected. Preserve leading and trailing spaces in passwords. For a legacy login or a changed remote origin (`needsReentry: true`), Configure and both Instance credential dialogs must explain how to restore automatic sign-in, leave both fields blank, and preserve the old record until explicit replacement or removal. Current saved credentials show as a saved state with Change and Remove; keeping them is the default and sends nothing, because the password never reaches the renderer. Host access is sent only when it changed, and keeps the browser selection the form does not show. Every action the dialog calls must exist in `shell/preload.js` and in `window.dockerManagerActions` in `app/docker_manager.js`; a test asserts both.
@@ -22,6 +22,7 @@ This scope owns:
 - `first-instance-setup/`: retired first image-pull defaults panel retained for compatibility while normal creation owns first Instance launch choices.
 - `setup-showcase/`: Agent Zero capability slideshow helper shown during the long Agent Zero image pull phase.
 - `onboarding/`: retired runtime setup banner files kept only for compatibility until they are removed.
+- `sidebar/rune-dashboard.js` mirrors section, live counts, health, busy state and bounded update labels to the Rune sidebar for the main window. Never forward Instance identities, URLs, paths, raw errors or the entire store. Reuse `dm:navigate` and the existing action facade. Recheck the modal, active tab and update stage before dispatch. A native press dismisses open card menus.
 - `sidebar/`: tab navigation, `dm:nav` event publication, and sidebar resource links. Treat session storage as optional. Start on Instances and keep navigation usable if the webview refuses storage access.
 - `official-versions/`: Version cards, activation dialog, saved Instance defaults, port/env overrides, data-loss acknowledgement, and run/switch actions.
 - `local-testing/`: local containers, per-instance action menus, rename, Colour/Icon selection, launcher-saved credential controls for local and saved remote Instances, clone/log inspection controls, remote instance CRUD, and instance opening.
@@ -113,6 +114,7 @@ After component changes, run:
 
 ```bash
 node --check app/docker_manager.js
+node --test app/components/docker-manager/sidebar/*.test.mjs
 git diff --check
 ```
 

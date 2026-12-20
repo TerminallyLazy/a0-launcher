@@ -4,6 +4,7 @@
 
 - `main.rs` owns Rune app state, lifecycle, shared windows, native slots, focus and cleanup. `view.rs` lays out the native startup screen, update actions and webview slots.
 - `content.rs` serves static Launcher and A0 Tag assets and binds the restricted Launcher API to the intended document. `instance.rs` handles the separate Instance browsing surface.
+- `dashboard.rs` draws native navigation, aggregate health, refresh, update and resource controls. Accept only a token-checked main-document snapshot up to 1 KiB. Dispatch fixed UI actions into that document, recheck modal and update state there and keep disabled controls inert. The native rail yields its width while an Instance is active.
 - `worker.rs` locates packaged assets, launches the private Node service and owns bounded JSON-lines input, output and shutdown.
 - `desktop.rs` owns native pickers, update confirmation, global shortcuts and Linux GTK initialization. `linux_microphone.rs` gates WebKitGTK audio requests. `open_path.rs` checks the operating system accepted a folder or installer handoff.
 - `paths.rs`, `credentials.rs` and `permissions.rs` own profile resolution, OS credential operations and macOS consent. `updater.rs` checks staged files and delegates installation to Rune or the platform installer.

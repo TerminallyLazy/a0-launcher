@@ -2,6 +2,7 @@
 
 mod content;
 mod credentials;
+mod dashboard;
 mod desktop;
 mod instance;
 #[cfg(target_os = "linux")]
@@ -271,6 +272,7 @@ struct State {
     browser_context: Option<WebContext>,
     active: Option<(String, f32, f32)>,
     splash: view::Splash,
+    dashboard: Option<dashboard::Snapshot>,
     shortcut: Option<rune::ShortcutId>,
     closing: bool,
     project_dirty: bool,
@@ -701,6 +703,20 @@ impl State {
         let Some(doc) = self.documents.get_mut(key) else {
             return false;
         };
+        if let content::DocumentEvent::Dashboard(snapshot) = event {
+            if key != MAIN || self.dashboard.as_ref() == Some(&snapshot) {
+                return false;
+            }
+            // Keep the HTML header and navigation available until the matching
+            // native controls have a complete snapshot for this main document.
+            if self.dashboard.is_none()
+                && let Some(web) = doc.surface.web.as_ref()
+            {
+                dashboard::acknowledge(web);
+            }
+            self.dashboard = Some(snapshot);
+            return true;
+        }
         if matches!(event, content::DocumentEvent::Terminated) {
             if key == MAIN {
                 self.fail("The Launcher interface stopped. Reopen Launcher to continue.");

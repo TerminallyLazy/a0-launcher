@@ -87,7 +87,14 @@ struct Invocation {
     payload: Value,
 }
 
-fn dispatch(req: Request<String>, url: &str, surface: &str, token: &str, pipe: &Pipe) {
+fn dispatch(
+    req: Request<String>,
+    url: &str,
+    surface: &str,
+    token: &str,
+    pipe: &Pipe,
+    notify: &impl Fn(DocumentEvent),
+) {
     if req.uri() != url || req.body().len() > 8 * 1024 * 1024 {
         return;
     }
@@ -97,12 +104,24 @@ fn dispatch(req: Request<String>, url: &str, surface: &str, token: &str, pipe: &
     if call.token != token || call.id == 0 || call.action.len() > 96 {
         return;
     }
+    // The dashboard is presentation state, never a backend invocation. Drop
+    // malformed or secondary-window messages without passing them to the worker.
+    if call.action == "dashboard.present" {
+        if surface == crate::MAIN
+            && req.body().len() <= 1024
+            && let Ok(snapshot) = serde_json::from_value(call.payload)
+        {
+            notify(DocumentEvent::Dashboard(snapshot));
+        }
+        return;
+    }
     // Rebuild the envelope. A page cannot supply the sender, message type,
     // result of a native request, or credentials for a different window.
     pipe.send(json!({"type":"invoke", "surface":surface, "id":call.id, "action":call.action, "payload":call.payload}));
 }
 
 pub enum DocumentEvent {
+    Dashboard(crate::dashboard::Snapshot),
     Ready,
     Terminated,
 }
@@ -193,9 +212,12 @@ pub fn create(
         if smoke {
             builder = builder.with_initialization_script(include_str!("../scripts/smoke-view.js"));
         }
+        let dashboard = notify.clone();
         builder = builder
             .with_initialization_script(&bootstrap)
-            .with_ipc_handler(move |req| dispatch(req, &document, &surface, &token, &pipe));
+            .with_ipc_handler(move |req| {
+                dispatch(req, &document, &surface, &token, &pipe, &dashboard)
+            });
     }
     let view = crate::mount_browser(builder, slot, move || notify(DocumentEvent::Terminated))?;
     // Register process monitors before navigating. WebView2's load_url

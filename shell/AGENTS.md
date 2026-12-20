@@ -32,6 +32,7 @@ This scope owns:
 - Reserve stdout for the private worker protocol and use stderr for diagnostics. Never log passwords, tokens or sensitive payloads. Drain gateway children on shutdown or parent EOF.
 - Only the main Launcher document can manage projects, runtime tasks or updates. Authorize the exact owner and target for detached actions. No Instance or A0 Tag document receives Launcher APIs.
 - The preload bridge exposes named methods only. New IPC must be added to both `shell/preload.js` and `shell/main.js` deliberately.
+- The main Launcher preload may send the native host a token-checked `dashboard.present` snapshot up to 1 KiB. Keep this separate from worker requests. Detached and Instance pages never send dashboard updates.
 - Validate IPC bodies in `shell/main.js` before passing values to `shell/docker_manager`.
 - New windows that open Agent Zero UIs or remote instances must sanitize URLs and allow only `http:` or `https:`.
 - The optional unknown-issuer exception applies only to a saved remote Instance’s credential-free health probe. Require its exact host, a matching subject alternative name and valid dates. Browser navigation and login retain normal certificate checks.

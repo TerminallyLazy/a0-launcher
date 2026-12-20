@@ -1,4 +1,4 @@
-use crate::{MAIN, State, TITLE};
+use crate::{MAIN, State, TITLE, dashboard};
 use rune::{Color, Cx, El, Image, ImageCache, Tx, Waker, col, el, row, text};
 use serde_json::Value;
 
@@ -139,8 +139,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("shell")
         .w_full()
         .h_full()
-        .fill(Color::srgb(0x131313))
-        .child(doc.surface.element(el().key("launcher").w_full().h_full()));
+        .fill(Color::srgb(0x131313));
+    let rail_width = dashboard::width(s, &key, w);
+    if rail_width > 0.
+        && let Some(snapshot) = &s.dashboard
+    {
+        root = root.child(dashboard::rail(
+            snapshot,
+            s.splash.logo.as_ref(),
+            rail_width,
+            h,
+        ));
+    }
+    root = root.child(
+        doc.surface.element(
+            el().key("launcher")
+                .absolute(rail_width, 0.)
+                .size((w - rail_width).max(1.), h),
+        ),
+    );
     for (id, tab) in &s.instances {
         let origin = if tab.detached && key == *id && tab.visible {
             Some((0., 47.))

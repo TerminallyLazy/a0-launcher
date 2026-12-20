@@ -673,6 +673,8 @@ function bindCardMenuDismissal() {
   if (document.body.dataset.dmCardMenuDismissalBound) return;
   document.body.dataset.dmCardMenuDismissalBound = "1";
   document.addEventListener("click", () => closeCardMenus());
+  // Native rail presses happen outside the document's click target tree.
+  window.addEventListener("dm:dashboard-action", () => closeCardMenus());
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeCardMenus();
   });

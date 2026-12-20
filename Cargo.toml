@@ -18,7 +18,7 @@ mime_guess = "2"
 percent-encoding = "2"
 rune = { git = "https://github.com/anomalyco/rune", rev = "2788ea8382d6891764d1df7f7755a65fdccd9c4a", default-features = false, features = [
     "desktop-shell", "native-file-dialog", "dbus", "x11", "cpu-boot", "metal-backend",
-    "text-full", "embedded-sans", "macos-standard-menus", "png", "accessibility"
+    "text-full", "icons", "embedded-sans", "macos-standard-menus", "png", "accessibility"
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

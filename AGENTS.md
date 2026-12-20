@@ -37,6 +37,7 @@ Architecture contracts:
 - First-run onboarding starts with local/remote choices and persists local intent and completion in Docker Manager state. Completed users never receive automatic onboarding again; unavailable runtimes use explicit Runtime Setup recovery. First-image download/extraction may use background progress.
 
 - `app/` is the static renderer/content layer.
+- The native Rune dashboard owns the main window’s navigation, health counts, refresh, update controls and resource links. Keep the browser-based dashboard usable until Rune acknowledges the main document’s presentation snapshot. Reuse the same named actions, avoid duplicate chrome, and give an open Instance the full window width.
 - `src/` owns the Rune process and platform webviews. `shell/` owns the private Node service, trusted bridge and Docker orchestration.
 - `shell/docker_manager/` is the product-level Agent Zero image, instance, storage-volume, release, retention, and remote-instance orchestration layer.
 - `shell/docker_adapter/` is the generic Docker and Docker Hub abstraction.

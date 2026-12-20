@@ -1,0 +1,452 @@
+//! Native Launcher navigation and health. This view only mirrors the main
+//! document's aggregate presentation state. It cannot select a server, run
+//! Docker, perform an update or grant access by itself.
+
+use crate::{MAIN, State};
+use rune::{Color, El, Icon, Image, Tx, col, el, icon, row, spacer, text, tok::TextStyle};
+use serde::Deserialize;
+use wry::WebView;
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Section {
+    Sessions,
+    Versions,
+    Advanced,
+    Settings,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum UpdateState {
+    Disabled,
+    Checking,
+    UpToDate,
+    Error,
+    UpdateAvailable,
+    Downloading,
+    Downloaded,
+    Installing,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    section: Section,
+    active: bool,
+    blocked: bool,
+    loading: bool,
+    loaded: bool,
+    failed: bool,
+    available: bool,
+    local: u32,
+    running: u32,
+    remote: u32,
+    online: u32,
+    checking: bool,
+    update: UpdateState,
+    percent: u8,
+    install: String,
+}
+
+pub fn acknowledge(web: &WebView) {
+    let _ = web.evaluate_script("window.dispatchEvent(new Event('dm:dashboard-ready'))");
+}
+
+// The native slot fills the full window for every Instance, including when a
+// dialog temporarily hides the live page or a tab is being dragged. Keep the
+// trusted document mounted through all transitions.
+pub fn width(state: &State, key: &str, window_width: f32) -> f32 {
+    if key == MAIN && state.active.is_none() && state.dashboard.as_ref().is_some_and(|s| !s.active)
+    {
+        (window_width * 0.175).round().clamp(184., 238.)
+    } else {
+        0.
+    }
+}
+
+fn send_action(state: &mut State, action: &'static str, tx: &mut Tx) {
+    if let Some(snapshot) = &state.dashboard
+        && !snapshot.active
+        && !snapshot.blocked
+        && snapshot.update != UpdateState::Installing
+        && let Some(web) = state
+            .documents
+            .get(MAIN)
+            .and_then(|d| d.surface.web.as_ref())
+    {
+        // Static commands only. The page checks its current modal and update
+        // state again before dispatching a named action.
+        let _ = web.evaluate_script(&format!(
+            "window.dispatchEvent(new CustomEvent('dm:dashboard-action',{{detail:{}}}))",
+            serde_json::json!(action)
+        ));
+        tx.focus_when_shown("launcher", false);
+    }
+}
+
+const WHITE: u32 = 0xf4f4f4;
+const GRAY: u32 = 0xb5b5b5;
+const SOFT_BLUE: u32 = 0x9abaef;
+const GREEN: u32 = 0x68d89f;
+const AMBER: u32 = 0xefbd70;
+const LINE: u32 = 0x303030;
+
+const fn glyph(name: &'static str, body: &'static str) -> Icon {
+    Icon {
+        name,
+        view: 24.,
+        body,
+    }
+}
+
+static PLAY: Icon = glyph(
+    "a0-play",
+    r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.8 16 12 10 16.2Z" fill="currentColor"/>"#,
+);
+static DOWNLOAD: Icon = glyph(
+    "a0-download",
+    r#"<path d="M12 3v11m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+static TERMINAL: Icon = glyph(
+    "a0-terminal",
+    r#"<rect x="2" y="4" width="20" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m6 9 3 3-3 3m6 0h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+);
+static SETTINGS: Icon = glyph(
+    "a0-settings",
+    r#"<path d="M4 7h3m6 0h7M4 17h7m6 0h3" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/><g stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></g>"#,
+);
+static ARROW: Icon = glyph(
+    "a0-link",
+    r#"<path d="M6 18 18 6M7 6h11v11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
+);
+static REFRESH: Icon = glyph(
+    "a0-refresh",
+    r#"<path d="M20 12a8 8 0 1 1-2-5.3L20 9M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+fn button(action: &'static str, label: &str, enabled: bool) -> El {
+    let button = row()
+        .key(format!("dashboard-{action}"))
+        .role("button")
+        .label(label.to_owned())
+        .w_full()
+        .px(10.)
+        .h(34.)
+        .gap(9.)
+        .center_y()
+        .radius(6.)
+        .focus_ring(2., 1., Color::srgb(SOFT_BLUE));
+    if enabled {
+        button
+            .focusable(true)
+            .hover(Color::srgb(0x292929))
+            .press(Color::srgb(0x343434))
+            .on_press(move |s: &mut State, tx: &mut Tx| send_action(s, action, tx))
+    } else {
+        button.disabled(true)
+    }
+}
+
+fn link(action: &'static str, label: &'static str) -> El {
+    button(action, label, true)
+        .h(29.)
+        .child(
+            text(label)
+                .font(rune::tok::type_::BODY)
+                .color(Color::srgb(GRAY))
+                .a11y_hidden(),
+        )
+        .child(spacer())
+        .child(icon(&ARROW, 14.).color(Color::srgb(GRAY)).a11y_hidden())
+}
+
+fn navigation(s: &Snapshot) -> El {
+    let mut nav = col()
+        .role("navigation")
+        .label("Launcher sections")
+        .gap(3.)
+        .w_full();
+    for (section, action, label, image) in [
+        (Section::Sessions, "sessions", "Instances", &PLAY),
+        (Section::Versions, "versions", "Versions", &DOWNLOAD),
+        (Section::Advanced, "advanced", "Advanced", &TERMINAL),
+        (Section::Settings, "settings", "Settings", &SETTINGS),
+    ] {
+        let selected = section == s.section;
+        let mut item = button(action, label, true).h(38.).a11y_selected(selected);
+        if selected {
+            item = item
+                .fill(Color::srgb(0x1d2c46))
+                .hover(Color::srgb(0x253755));
+        }
+        item = item
+            .child(
+                icon(image, 18.)
+                    .color(if selected {
+                        Color::srgb(SOFT_BLUE)
+                    } else {
+                        Color::srgb(GRAY)
+                    })
+                    .a11y_hidden(),
+            )
+            .child(
+                text(label)
+                    .font(TextStyle::new(14., 500.))
+                    .color(if selected {
+                        Color::srgb(WHITE)
+                    } else {
+                        Color::srgb(GRAY)
+                    })
+                    .a11y_hidden(),
+            );
+        if action == "sessions" && s.loaded && !s.failed {
+            let total = s.local.saturating_add(s.remote);
+            item =
+                item.child(spacer())
+                    .child(
+                        text(count(total))
+                            .font(rune::tok::type_::LABEL)
+                            .color(if selected {
+                                Color::srgb(SOFT_BLUE)
+                            } else {
+                                Color::srgb(GRAY)
+                            }),
+                    );
+        }
+        nav = nav.child(item);
+    }
+    nav
+}
+
+fn count(n: u32) -> String {
+    if n > 999 {
+        "999+".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
+fn status(label: &'static str, detail: String, color: Color) -> El {
+    row()
+        .w_full()
+        .px(7.)
+        .gap(5.)
+        .h(24.)
+        .center_y()
+        .role("status")
+        .label(format!("{label} {detail}"))
+        .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
+        .child(
+            text(label)
+                .font(rune::tok::type_::LABEL)
+                .color(Color::srgb(GRAY))
+                .a11y_hidden(),
+        )
+        .child(spacer())
+        .child(
+            text(detail)
+                .font(rune::tok::type_::LABEL)
+                .color(Color::srgb(WHITE))
+                .a11y_hidden(),
+        )
+}
+
+fn health(s: &Snapshot) -> El {
+    let mut rows = col().w_full();
+    if s.failed {
+        return rows.child(status(
+            "Inventory",
+            "Unavailable".into(),
+            Color::srgb(AMBER),
+        ));
+    }
+    if !s.loaded {
+        return rows.child(status("Instances", "Checking…".into(), Color::srgb(GRAY)));
+    }
+    if s.available {
+        let running = s.running.min(s.local);
+        rows = rows.child(status(
+            "Local",
+            format!("{} running", count(running)),
+            if running > 0 {
+                Color::srgb(GREEN)
+            } else {
+                Color::srgb(GRAY)
+            },
+        ));
+    } else {
+        rows = rows.child(status("Docker", "Unavailable".into(), Color::srgb(GRAY)));
+    }
+    let online = s.online.min(s.remote);
+    let (detail, color) = if s.remote == 0 {
+        ("None saved".into(), Color::srgb(GRAY))
+    } else if s.checking && online == 0 {
+        ("Checking…".into(), Color::srgb(GRAY))
+    } else {
+        (
+            if s.remote > 99 {
+                format!("{} online", count(online))
+            } else {
+                format!("{online}/{} online", s.remote)
+            },
+            if online == s.remote {
+                Color::srgb(GREEN)
+            } else if s.checking {
+                Color::srgb(GRAY)
+            } else {
+                Color::srgb(AMBER)
+            },
+        )
+    };
+    rows.child(status("Remote", detail, color))
+}
+
+fn update(s: &Snapshot) -> Option<El> {
+    let (action, label, enabled, primary) = match s.update {
+        UpdateState::Disabled => return None,
+        UpdateState::Checking => ("checking", "Checking…".into(), false, false),
+        UpdateState::Error | UpdateState::UpToDate => {
+            ("check", "Check for updates".into(), true, false)
+        }
+        UpdateState::UpdateAvailable => ("download", "Download update".into(), true, true),
+        UpdateState::Downloading => (
+            "downloading",
+            format!("Downloading {}%", s.percent.min(100)),
+            false,
+            false,
+        ),
+        UpdateState::Installing => ("installing", "Preparing update…".into(), false, false),
+        UpdateState::Downloaded => {
+            let label = match s.install.as_str() {
+                "Open disk image" | "Open installer" | "Show AppImage" | "Install and restart" => {
+                    &s.install
+                }
+                _ => "Install update",
+            };
+            ("install", label.into(), true, true)
+        }
+    };
+    let mut item = button(action, &label, enabled).center();
+    if primary {
+        item = item
+            .fill(Color::srgb(0x2b5ab9))
+            .hover(Color::srgb(0x3569cf));
+    }
+    Some(
+        item.child(
+            text(label)
+                .font(rune::tok::type_::LABEL)
+                .color(if primary {
+                    Color::srgb(WHITE)
+                } else {
+                    Color::srgb(GRAY)
+                })
+                .a11y_hidden(),
+        ),
+    )
+}
+
+pub fn rail(s: &Snapshot, logo: Option<&Image>, width: f32, height: f32) -> El {
+    let mut brand = row()
+        .key("dashboard-brand")
+        .h(42.)
+        .center_y()
+        .gap(9.)
+        .px(7.)
+        .role("heading")
+        .label("Agent Zero");
+    if let Some(logo) = logo {
+        brand = brand.child(el().size(34., 34.).pixels(logo.pixels()).a11y_hidden());
+    }
+    brand = brand.child(
+        text("Agent Zero")
+            .font(TextStyle::new(18., 600.))
+            .color(Color::srgb(WHITE))
+            .a11y_hidden(),
+    );
+    let refresh = if s.loading {
+        "Refreshing…"
+    } else {
+        "Refresh"
+    };
+    let mut content = col()
+        .w_full()
+        .h_full()
+        .px(12.)
+        .py(16.)
+        .gap(12.)
+        .child(brand)
+        .child(navigation(s))
+        .child(spacer())
+        .child(
+            col()
+                .role("navigation")
+                .label("Agent Zero resources")
+                .w_full()
+                .child(link("docs", "Docs"))
+                .child(link("apiDashboard", "API Dashboard"))
+                .child(link("support", "Support")),
+        )
+        .child(el().w_full().h(1.).fill(Color::srgb(LINE)))
+        .child(health(s))
+        .child(
+            button("refresh", refresh, !s.loading)
+                .center()
+                .fill(Color::srgb(0x292929))
+                .hover(Color::srgb(0x343434))
+                .child(icon(&REFRESH, 16.).color(Color::srgb(WHITE)).a11y_hidden())
+                .child(
+                    text(refresh)
+                        .font(rune::tok::type_::TITLE)
+                        .color(Color::srgb(WHITE))
+                        .a11y_hidden(),
+                ),
+        );
+    if let Some(update) = update(s) {
+        content = content.child(update);
+    }
+    if s.blocked || s.update == UpdateState::Installing {
+        content = content.inert().opacity(0.45);
+    }
+    row()
+        .key("dashboard")
+        .size(width, height)
+        .fill(Color::srgb(0x191919))
+        .child(content)
+        .child(
+            el().absolute(width - 1., 0.)
+                .size(1., height)
+                .fill(Color::srgb(LINE)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_ready_home_document_reserves_rail_space() {
+        let mut state = State::default();
+        assert_eq!(width(&state, MAIN, 800.), 0.);
+        let mut data = json!({
+            "section":"sessions", "active":false, "blocked":false, "loading":false,
+            "loaded":true, "failed":false, "available":false, "local":0, "running":0,
+            "remote":2, "online":1, "checking":false, "update":"up-to-date",
+            "percent":0, "install":"Install update"
+        });
+        state.dashboard = Some(serde_json::from_value(data.clone()).unwrap());
+        assert_eq!(width(&state, MAIN, 800.), 184.);
+        assert_eq!(width(&state, MAIN, 1920.), 238.);
+        assert_eq!(width(&state, "instance-tab-1", 1280.), 0.);
+        // Either signal may arrive first as the shell and renderer switch tabs.
+        state.active = Some(("instance-tab-1".to_owned(), 0., 47.));
+        assert_eq!(width(&state, MAIN, 1280.), 0.);
+        state.active = None;
+        state.dashboard.as_mut().unwrap().active = true;
+        assert_eq!(width(&state, MAIN, 1280.), 0.);
+        data["url"] = json!("https://private.invalid");
+        assert!(serde_json::from_value::<Snapshot>(data).is_err());
+    }
+}

@@ -73,6 +73,52 @@ body {
   overflow: hidden;
 }
 
+/* Keep the previous controls usable on hosts without Rune's dashboard.
+ * The document occupies exactly the remaining slot beside the native rail. */
+.dm-native-dashboard .dm-header,
+.dm-native-dashboard .dm-sidebar-host {
+  display: none;
+}
+
+.dm-native-dashboard .dm-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dm-native-dashboard #sessionsSubtitle {
+  /* The native rail reports live counts for every section. */
+  display: none;
+}
+
+.dm-native-dashboard .sv-section-heading {
+  color: var(--color-text);
+  font-size: 1.125rem;
+}
+
+/* The rail already sits outside this viewport. Two cards still fit in
+ * the document even at the minimum window size. */
+.dm-native-dashboard .dm-cards-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+}
+
+.dm-native-dashboard .dm-card {
+  min-width: 0;
+}
+
+@media (max-width: 730px) {
+  .dm-native-dashboard .dm-tab-content[data-tab="sessions"] .sv-card-head-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .dm-native-dashboard .dm-instances-actions {
+    justify-content: flex-start;
+  }
+
+  .dm-native-dashboard .dm-instances-actions .button {
+    padding-inline: 0.65rem;
+  }
+}
+
 .dm-sidebar-host {
   display: flex;
   min-height: 0;

@@ -23,6 +23,8 @@
     await report('document loaded');
     await until(() => innerWidth >= 600 && innerHeight >= 400, 'window did not fill Rune slot');
     if (id) {
+      check(!window.launcherAPI.presentDashboard && !document.body.classList.contains('dm-native-dashboard'),
+        'detached window received the Launcher dashboard');
       await until(() => document.querySelector('#detachedInstanceName')?.textContent === 'Rune fixture',
         'detached header did not render');
       const rejected = await api.reloadInstanceTab('instance-tab-999').then(() => false, () => true);
@@ -39,13 +41,32 @@
     check((await api.getState()).remoteInstances?.[0]?.id === 'fixture', 'missing test state');
     await until(() => window.dockerManagerActions && document.body.innerText.includes('Rune fixture'),
       'missing dashboard or Instance card');
+    await until(() => document.body.classList.contains('dm-native-dashboard'), 'Rune dashboard did not attach');
+    check(getComputedStyle(document.querySelector('.dm-header')).display === 'none' &&
+      getComputedStyle(document.querySelector('.dm-sidebar-host')).display === 'none', 'duplicate dashboard controls');
+    const command = detail => window.dispatchEvent(new CustomEvent('dm:dashboard-action', { detail }));
+    const section = () => document.querySelector('.dm-tab-content.active')?.dataset.tab;
+    for (const tab of ['versions', 'settings', 'sessions']) {
+      command(tab);
+      check(section() === tab, 'Rune navigation failed for ' + tab);
+    }
+    await until(() => !window.__dmLastState.loading, 'inventory did not settle');
+    const dashboardWidth = innerWidth;
+    const grid = document.querySelector('.dm-tab-content.active');
+    check(grid.scrollWidth <= grid.clientWidth + 1, 'Instance cards exceed the dashboard width');
     const card = Array.from(document.querySelectorAll('.dm-card-title'))
       .find(el => el.textContent === 'Rune fixture')?.closest('.dm-card');
-    card.querySelector('.dm-card-menu-trigger').click();
+    const menu = card.querySelector('.dm-card-menu-trigger');
+    menu.click();
+    command('sessions');
+    check(menu.getAttribute('aria-expanded') === 'false', 'native navigation left a card menu open');
+    menu.click();
     const configure = Array.from(card.querySelectorAll('.dm-card-menu-item'))
       .find(el => el.lastElementChild.textContent === 'Configure');
     configure.click();
     const dialog = document.getElementById('remoteInstanceDialog');
+    command('settings');
+    check(section() === 'sessions', 'dashboard navigation escaped a modal');
     check(dialog?.innerText.includes('Automatic sign-in paused'), 'missing legacy sign-in notice');
     check(dialog.querySelector('#remoteAuthPassword').value === '', 'password field was populated');
     const input = dialog.querySelector('#remoteInstanceUrl');
@@ -62,10 +83,12 @@
     const opened = await api.openInstanceUi(target);
     check(opened?.opened, 'open failed ' + (opened?.message || ''));
     const tabId = opened.tabId;
-    await until(() => document.querySelector('#dmInstanceTabViewport')?.getBoundingClientRect().height > 100,
-      'missing tab viewport');
+    await until(() => innerWidth > dashboardWidth &&
+      document.querySelector('#dmInstanceTabViewport')?.getBoundingClientRect().height > 100,
+      'Instance did not reclaim the native sidebar or its tab viewport');
     await visible(tabId);
     check((await api.selectInstanceHome()).tabs[0]?.active === false, 'home selection failed');
+    await until(() => innerWidth === dashboardWidth, 'native dashboard did not return on Home');
     check((await api.openInstanceUi(target)).focusedExisting, 'did not reuse tab');
     await report('opened Instance, returned home, reused live tab');
     check((await api.detachInstanceTab(tabId)).detached, 'detach failed');

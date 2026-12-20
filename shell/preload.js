@@ -162,6 +162,14 @@
     debugLauncherReinstall: (version = '') => invoke('launcher-debug-reinstall', { version }),
     continueAfterLauncherUpdate: () => invoke('continue-after-launcher-update')
   };
+  if (!detachedId) {
+    // One-way presentation state for Rune. Never allocate a pending worker
+    // request for a dashboard paint or expose the raw transport to the page.
+    metadata.presentDashboard = payload => {
+      const frame = stringify({ token, id: ++sequence, action: 'dashboard.present', payload });
+      if (frame.length <= 1024) send(frame);
+    };
+  }
   // Releases before the Rune port used this name for the same public metadata.
   expose('launcherAPI', metadata);
   expose('electronAPI', metadata);
